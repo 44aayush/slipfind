@@ -328,6 +328,9 @@ _VARIANTS = [
     ("p1*T2/T1", "p1=2.1barg T1=25degC T2=80degC", "42.9645barg", "1. T1: left in degC", 0),
     ("T1*V2/V1", "T1=77degF V2=3.3 V1=2.1", "121degF", "1. T1: left in degF", 0),
     ("T1*V2/V1", "T1=77degF V2=3.3 V1=2.1", "217.8degF", "No single slip", 1),
+    ("p1*T2/T1", "p1=2.3barg T1=27degC T2=94degC", "31.28barg", "p1: used gauge pressure, not absolute; T1: left in degC", 0),
+    ("T1*V2/V1", "T1=77degF V2=3.3 V1=2.1", "102.7degF", "1. T1: converted to degC instead of K", 0),
+    ("T1*V2/V1", "T1=77degF V2=3.3 V1=2.1", "70.71degF", "No single slip", 1),
     # An angle used both inside and outside a sine.
     ("r^2/2*(theta-sin(theta))", "r=2 theta=60deg", "118.268", "1. theta: used degrees where", 0),
     ("r^2/2*(theta-sin(theta))", "r=20cm theta=60deg", "11826.8", "1. no unit conversions at all", 0),

@@ -77,7 +77,9 @@ def evaluate_problem(p: Problem) -> float:
         res = raw_res * p.out_scale
     elif p.no_out_offset:
         disp = (raw_res if p.raw_out else raw_res / p.out_factor) * p.out_scale
-        res = disp * p.out_factor + p.out_offset
+        # A Celsius result never raised to K is still converted properly to degF.
+        celsius = p.out_dim == "temperature" and not p.raw_out
+        res = disp * p.out_factor + (273.15 if celsius else p.out_offset)
     else:
         disp = ((raw_res - p.out_offset) / p.out_factor) * p.out_scale
         res = disp * p.out_factor + p.out_offset
@@ -495,13 +497,14 @@ def slips(p: Problem) -> Iterator[Slip]:
                 )
         elif q.dim == "temperature":
             unconverted_names.append(name)
-            mark_no_offset = p.no_out_offset or (p.out_offset != 0.0 and q.offset != 0.0 and q.dim == p.out_dim)
+            same_kind = p.out_offset != 0.0 and q.offset != 0.0 and q.dim == p.out_dim
+            mark_no_offset = p.no_out_offset or same_kind
             left_raw = _replace_input(
                 p, name, replace(q, value=q.raw), no_out_offset=mark_no_offset
             )
             yield Slip(
                 f"{name}: left in {q.unit}, not converted to K",
-                replace(left_raw, raw_out=mark_no_offset),
+                replace(left_raw, raw_out=p.raw_out or same_kind),
                 1,
             )
             if q.unit in ("degF", "\u00b0F"):
@@ -515,7 +518,8 @@ def slips(p: Problem) -> Iterator[Slip]:
                 )
         elif q.unit in ("barg", "psig", "kPag", "MPag"):
             unconverted_names.append(name)
-            mark_no_offset = p.no_out_offset or (p.out_offset != 0.0 and q.dim == p.out_dim)
+            same_kind = p.out_offset != 0.0 and q.dim == p.out_dim
+            mark_no_offset = p.no_out_offset or same_kind
             yield Slip(
                 f"{name}: used gauge pressure, not absolute",
                 _replace_input(
@@ -538,7 +542,7 @@ def slips(p: Problem) -> Iterator[Slip]:
                             replace(q, value=q.raw),
                             no_out_offset=mark_no_offset,
                         ),
-                        raw_out=mark_no_offset,
+                        raw_out=p.raw_out or same_kind,
                     ),
                     1,
                 )

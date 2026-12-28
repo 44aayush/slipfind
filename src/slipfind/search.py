@@ -90,6 +90,7 @@ def _problem_key(p: Problem) -> tuple[object, ...]:
         p.out_factor,
         p.out_offset,
         p.no_out_offset,
+        p.raw_out,
     )
 
 
