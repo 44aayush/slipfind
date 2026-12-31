@@ -836,7 +836,7 @@ def _is_torque_compound(occs: list[_AtomOcc]) -> bool:
 
 def _normalize_unit_text(unit_text: str) -> str:
     return _SPACE_TEMP_RE.sub(
-        lambda m: f"{'deg' if m.group(0).startswith('deg') else '\u00b0'}{m.group(1)}",
+        lambda m: ("deg" if m.group(0).startswith("deg") else "°") + m.group(1),
         unit_text,
     )
 
