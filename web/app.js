@@ -238,12 +238,12 @@ function renderFailure(err) {
   scrollResultOnNarrow();
 }
 
-// True when some sin, cos or tan has no degree sign anywhere inside it.
+// True when some sin, cos or tan has no degree sign or inverse function inside it.
 function hasBareAngle(node) {
   if (!node || typeof node !== "object") {
     return false;
   }
-  if (node.t === "call" && ["sin", "cos", "tan"].includes(node.f) && !/"suffix":"°"|"t":"deg"/.test(JSON.stringify(node.a))) {
+  if (node.t === "call" && ["sin", "cos", "tan"].includes(node.f) && !/"suffix":"°"|"t":"deg"|"f":"a(sin|cos|tan)"/.test(JSON.stringify(node.a))) {
     return true;
   }
   return hasBareAngle(node.a) || hasBareAngle(node.b);
@@ -505,7 +505,8 @@ function renderResult(data, { isExample = false, exampleTitle = "" } = {}) {
     const p = document.createElement("p");
     p.className = "result-copy";
     p.textContent = "If the answer key disagrees, check the formula and the inputs.";
-    if (hasBareAngle(data.right)) {
+    const givenInRadians = currentNames.some((name) => /rad\s*$/.test(inputElements.get(name).input.value));
+    if (hasBareAngle(data.right) && !givenInRadians) {
       p.textContent += " A bare number inside sin, cos or tan is read as radians, so write 30deg for degrees.";
     }
     resultBody.append(p);
