@@ -1,0 +1,46 @@
+[
+  {
+    "id": "radian-mode",
+    "title": "Radian mode",
+    "formula": "m*g*sin(theta)",
+    "inputs": {
+      "m": "2.5kg",
+      "g": "9.81m/s^2",
+      "theta": "30deg"
+    },
+    "got": "-24.2"
+  },
+  {
+    "id": "celsius-gas-law",
+    "title": "Celsius in the gas law",
+    "formula": "n*R*T/V",
+    "inputs": {
+      "n": "1.4mol",
+      "R": "8.314J/(mol*K)",
+      "T": "30degC",
+      "V": "0.01m^3"
+    },
+    "got": "34900Pa"
+  },
+  {
+    "id": "cm2-with-100",
+    "title": "cm² with 100",
+    "formula": "F/A",
+    "inputs": {
+      "F": "1.2kN",
+      "A": "8cm^2"
+    },
+    "got": "15000"
+  },
+  {
+    "id": "lost-brackets",
+    "title": "Lost brackets",
+    "formula": "V/(R1+R2)",
+    "inputs": {
+      "V": "12V",
+      "R1": "100ohm",
+      "R2": "220ohm"
+    },
+    "got": "220.12"
+  }
+]

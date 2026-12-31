@@ -13,7 +13,7 @@ Refused: chalkboards, notebook lines, red-pen marking, mascots, confetti, cards 
 - Slim header: the name, then links "How it works" and "Source".
 - From 960 px: two areas side by side. Left (5/12), on the ground colour: h1, one sentence, the form, the examples. Right (7/12): the ink field, running to the right edge of the window and from the header to the end of the tool, holding the result.
 - Below 960 px: form, then the ink field full width.
-- Sections under the tool: one column of text, 68ch at most, headings with more space above than below. No cards.
+- Sections under the tool: text 68ch at most, headings with more space above than below. From 960 px the headings sit under the form and the text under the result, on the same split as the tool. No cards.
 - Spacing steps: 4 8 12 16 24 32 48 72 px. Controls 48 px high. Corner radius 6 px on controls, 0 on the ink field.
 
 ## Colour
@@ -41,7 +41,7 @@ The theme follows the system setting. Text is at least 4.5:1, control borders 3:
 - Atkinson Hyperlegible Next (variable) for everything. Chosen because 0/O and 1/l/I cannot be confused, which matters in units.
 - Atkinson Hyperlegible Mono for the formula, value and answer inputs and for code.
 - STIX Two Math for typeset maths, through MathML.
-- Sizes in rem: 0.875, 1, 1.125, 1.375, 1.75, 2.25. h1 2.25 (1.75 on phones), result headline 1.75, working 1.5 (1.25 on phones). Weights 400, 600, 700. Tabular numerals for numbers.
+- Sizes in rem: 0.875, 1, 1.125, 1.375, 1.75, 2.25. h1 2.25 (1.75 on phones), result headline 2.25 (1.75 on phones), working 2 (1.25 on phones), so the result is the largest thing on the page. Weights 400, 600, 700. Tabular numerals for numbers.
 
 ## The highlighter
 

@@ -1,0 +1,18 @@
+Third-party software and fonts on this page
+===========================================
+
+slipfind itself is under the MIT licence:
+https://github.com/44aayush/slipfind/blob/main/LICENSE
+
+Pyodide 314.0.8 (files in pyodide/)
+  Mozilla Public License 2.0, see pyodide-LICENSE.txt
+  Source: https://github.com/pyodide/pyodide/tree/314.0.8
+  The files are unmodified. The source tree also lists the libraries that are
+  compiled into Pyodide, with their own licences.
+
+CPython 3.14 (inside the Pyodide files, with python_stdlib.zip)
+  Python Software Foundation License, see python-LICENSE.txt
+  Source: https://github.com/python/cpython
+
+Atkinson Hyperlegible Next, Atkinson Hyperlegible Mono, STIX Two Math (files in fonts/)
+  SIL Open Font License 1.1, see the LICENSE file in each folder under fonts/

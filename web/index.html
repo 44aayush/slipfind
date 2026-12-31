@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none';">
+  <title>slipfind: find the slip behind a wrong number</title>
+  <meta name="description" content="Right method, wrong number? Enter the formula, your inputs and your answer, and see which calculation slip gives exactly that number. Free, and it runs in your browser.">
+  <meta property="og:title" content="slipfind: find the slip behind a wrong number">
+  <meta property="og:description" content="Enter the formula, your inputs and your answer, and see which calculation slip gives exactly that number.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://44aayush.github.io/slipfind/">
+  <meta name="theme-color" content="#F1F3FB" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#11132A" media="(prefers-color-scheme: dark)">
+  <link rel="preload" href="./fonts/atkinson-next/atkinson-hyperlegible-next-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/stix-two-math/stix-two-math-math-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./fonts.css">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="./">slipfind</a>
+      <nav class="site-nav" aria-label="Page navigation">
+        <a href="#how-it-works">How it works</a>
+        <a href="https://github.com/44aayush/slipfind">Source</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="tool-band" aria-label="Slip checker">
+      <div class="tool-form-col">
+        <h1>Find the slip behind a wrong number</h1>
+        <p class="intro">Enter the formula, your inputs with units, and the number you got.</p>
+
+        <noscript>
+          <p class="noscript-note">This page needs JavaScript and WebAssembly to check numbers in your browser. You can use the command-line tool instead: <code>uv tool install git+https://github.com/44aayush/slipfind</code>.</p>
+        </noscript>
+
+        <form id="slip-form" novalidate>
+          <div class="field">
+            <label for="formula-input">Formula</label>
+            <input
+              id="formula-input"
+              name="formula"
+              type="text"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="formula-error"
+              placeholder="e.g. m*g*sin(theta)"
+            >
+            <div id="insert-keys" class="insert-keys" role="group" aria-label="Insert math symbols">
+              <button type="button" data-insert="^" aria-label="Power">^</button>
+              <button type="button" data-insert="(" aria-label="Open bracket">(</button>
+              <button type="button" data-insert=")" aria-label="Close bracket">)</button>
+              <button type="button" data-insert="/" aria-label="Divide">/</button>
+              <button type="button" data-insert="*" aria-label="Multiply">*</button>
+              <button type="button" data-insert="√" aria-label="Square root">√</button>
+              <button type="button" data-insert="π" aria-label="Pi">π</button>
+              <button type="button" data-insert="θ" aria-label="Theta">θ</button>
+            </div>
+            <div id="formula-preview" class="formula-preview" aria-label="Formula preview" hidden></div>
+            <p id="formula-error" class="field-error" hidden></p>
+          </div>
+
+          <div id="inputs-container" class="inputs-grid" role="group" aria-label="Values for the formula"></div>
+
+          <div class="field">
+            <label for="got-input">Your answer</label>
+            <input
+              id="got-input"
+              name="got"
+              type="text"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="got-error"
+              placeholder="e.g. -24.2 or 84MPa"
+            >
+            <p id="got-error" class="field-error" hidden></p>
+          </div>
+
+          <div class="submit-row">
+            <button id="submit-btn" type="submit" class="btn-primary">Find the slip</button>
+          </div>
+        </form>
+
+        <div class="examples-block">
+          <p class="examples-label" id="examples-label">Try an example</p>
+          <div id="examples-container" class="examples-row" role="group" aria-labelledby="examples-label"></div>
+        </div>
+      </div>
+
+      <section id="result-panel" class="ink-field" aria-live="polite" aria-label="Result">
+        <div id="result-status" class="result-status" hidden></div>
+        <div id="result-body" class="result-body"></div>
+      </section>
+    </section>
+
+    <div class="prose-wrap">
+      <article class="prose">
+        <section id="how-it-works">
+          <h2>What it looks for</h2>
+          <div class="prose-body">
+            <p>When the method is right and the number is not, there is usually one small slip in between. slipfind tries the common ones on your formula and shows those that give exactly your number, to the digits you wrote.</p>
+            <ul>
+              <li>Calculator in radian mode, or in degree mode.</li>
+              <li>A unit left as it was: cm, kN, °C, °F, gauge pressure.</li>
+              <li>cm² converted with 100 instead of 10,000, and the same for mm³, mm⁴ and other powers.</li>
+              <li>Radius used for diameter, or the other way round.</li>
+              <li>Brackets lost on the calculator: <code>V/R1+R2</code> for <code>V/(R1+R2)</code>.</li>
+              <li>A square, a square root or the final <code>1/(…)</code> forgotten.</li>
+              <li>Plus for minus, <code>sin</code> for <code>cos</code>, <code>ln</code> for <code>log10</code>, a fraction upside down.</li>
+              <li>Rounding too early, two inputs swapped, two digits swapped.</li>
+            </ul>
+            <p>If no single slip fits, it tries two at once. It also says how likely it is that a match is only chance, which matters when you give few digits.</p>
+          </div>
+        </section>
+
+        <section id="writing-formulas">
+          <h2>Writing formulas and units</h2>
+          <div class="prose-body">
+            <p>Write the formula solved for what you worked out. Units go with the values, not in the formula.</p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr><th scope="col">You write</th><th scope="col">It reads</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>F = m a</code></td><td>m times a. <code>ma</code> without the space is one name.</td></tr>
+                  <tr><td><code>2 pi r</code>, <code>2πr</code></td><td>2 × π × r</td></tr>
+                  <tr><td><code>1/2 m v^2</code></td><td>Half of m × v²</td></tr>
+                  <tr><td><code>1/2x</code></td><td>Nothing yet: it asks whether you mean <code>1/(2x)</code> or <code>(1/2)x</code>.</td></tr>
+                  <tr><td><code>sqrt(a+b)</code>, <code>√(a+b)</code></td><td>The square root of a + b</td></tr>
+                  <tr><td><code>ln(x)</code>, <code>log10(x)</code></td><td>Natural and base-10 logarithm. <code>log</code> alone could be either.</td></tr>
+                  <tr><td><code>8cm^2</code>, <code>4e6mm^4</code>, <code>12kN*m</code>, <code>30L/min</code></td><td>Units in any combination, converted to SI</td></tr>
+                  <tr><td><code>25W/(m^2*K)</code></td><td>Brackets are needed when two units are below the line.</td></tr>
+                  <tr><td><code>30deg</code>, <code>30°</code></td><td>Degrees. A bare number inside <code>sin</code> is radians.</td></tr>
+                  <tr><td><code>25degC</code>, <code>77degF</code></td><td>Temperatures. <code>25C</code> means coulombs.</td></tr>
+                  <tr><td><code>34900</code></td><td>Tried as exact first, then as rounded to 4 and 3 figures. Write <code>34900.</code> if the zeros are exact.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section id="limits">
+          <h2>When it finds nothing</h2>
+          <div class="prose-body">
+            <p>That is a normal answer. The usual reasons:</p>
+            <ul>
+              <li>The formula itself is not the right one. slipfind takes your formula as given.</li>
+              <li>An input was copied wrongly from the question.</li>
+              <li>Your answer has a unit you did not write. Without one it is read in SI, so write <code>84MPa</code>, not <code>84</code>.</li>
+              <li>A temperature difference was written in <code>degC</code>. Write <code>15K</code>, because <code>15degC</code> always means 288.15 K.</li>
+              <li>The slip is not one it knows.</li>
+            </ul>
+          </div>
+        </section>
+
+        <section id="terminal">
+          <h2>Prefer a terminal?</h2>
+          <div class="prose-body">
+            <p>The same checker runs from the command line, with Python 3.10 or newer:</p>
+            <pre tabindex="0" aria-label="Commands to install and run slipfind"><code>uv tool install git+https://github.com/44aayush/slipfind
+slipfind "m*g*sin(theta)" m=2.5kg g=9.81 theta=30deg --got -24.2</code></pre>
+          </div>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <span>MIT licence</span>
+      <a href="./licences/index.txt">Third-party licences</a>
+      <a href="https://github.com/44aayush/slipfind">github.com/44aayush/slipfind</a>
+      <span>Your numbers stay in this browser.</span>
+    </div>
+  </footer>
+</body>
+</html>
