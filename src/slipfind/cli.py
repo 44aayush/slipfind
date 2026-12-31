@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 import unicodedata
@@ -231,6 +232,14 @@ def _silence_stdout() -> None:
         pass
 
 
+def _internal_error(exc: Exception) -> int:
+    try:
+        print(f"slipfind: internal error: {exc}", file=sys.stderr)
+    except Exception:
+        pass
+    return 3
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point returning 0 (found/match), 1 (none), 2 (input error), or 3 (internal)."""
     _configure_streams()
@@ -248,9 +257,14 @@ def main(argv: list[str] | None = None) -> int:
             if sys.stdout is not None:
                 sys.stdout.flush()
             return int(exc.code) if isinstance(exc.code, int) else 0
-    except BrokenPipeError:
+    except OSError as exc:
         _silence_stdout()
-        return code
+        # Windows reports a closed pipe as EINVAL.
+        if isinstance(exc, BrokenPipeError) or (
+            sys.platform == "win32" and exc.errno == errno.EINVAL
+        ):
+            return code
+        return _internal_error(exc)
     except _UsageError as exc:
         print(f"slipfind: {exc}", file=sys.stderr)
         return 2
@@ -260,8 +274,4 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except Exception as exc:
         _silence_stdout()
-        try:
-            print(f"slipfind: internal error: {exc}", file=sys.stderr)
-        except Exception:
-            pass
-        return 3
+        return _internal_error(exc)
