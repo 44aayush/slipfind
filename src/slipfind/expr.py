@@ -120,6 +120,11 @@ _SCI_TAIL_RE = re.compile(
     r"^\s*(?:x|\u00d7)\s*10\s*"
     r"(?:(?:\^|\*\*)\s*([+\-\u2212]?\d+)|([\u207a\u207b]?[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+))"
 )
+# After a "/", every way of writing "times ten to the n" can be misread.
+_SCI_DIVISOR_TAIL_RE = re.compile(
+    r"^\s*[x×·⋅·]\s*10\s*"
+    r"(?:(?:\^|\*\*)\s*([+\-−]?\d+|\(\s*[+\-−]?\d+\s*\))|([⁺⁻]?[⁰¹²³⁴-⁹]+))"
+)
 
 _SUPERSCRIPT_MAP: dict[str, str] = {
     "\u2070": "0",
@@ -140,9 +145,11 @@ _OP_GLYPHS: dict[str, str] = {
     "\u2212": "-",
     "\u00d7": "*",
     "\u00b7": "*",
+    "\u0387": "*",
     "\u22c5": "*",
     "\u00f7": "/",
 }
+_IDENT_BREAK_CHARS = frozenset({"\u03c0", "\u00b7", "\u0387"})
 
 
 @dataclass(frozen=True)
@@ -204,7 +211,9 @@ def _check_brackets(text: str) -> None:
         raise FormulaError(f"Unclosed '{top}' (missing '{pairs[top]}')")
 
 
-def _scan_number(text: str, start: int) -> tuple[str, int, bool]:
+def _scan_number(
+    text: str, start: int, tokens: list[_Tok]
+) -> tuple[list[_Tok], int, bool]:
     n = len(text)
     i = start
     if text[i] in _DIGITS:
@@ -242,20 +251,70 @@ def _scan_number(text: str, start: int) -> tuple[str, int, bool]:
             while j < n and (text[j] in _DIGITS or (text[j] == "_" and j + 1 < n and text[j + 1] in _DIGITS)):
                 j += 1
             lit = text[start:j].replace("\u2212", "-")
-            return lit, j, False
+            return [_Tok("NUM", lit, text[start:j], start, j, False)], j, False
 
     # Student notation: number×10^n, number x10^n, number×10⁻³.
-    m = _SCI_TAIL_RE.match(text[i:])
+    after_div = len(tokens) >= 2 and tokens[-1].kind == "OP" and tokens[-1].text == "/"
+    m = (_SCI_DIVISOR_TAIL_RE if after_div else _SCI_TAIL_RE).match(text[i:])
     if m is not None:
+        sci_end = i + m.end()
         if m.group(1) is not None:
-            exp_str = m.group(1).replace("\u2212", "-")
+            exp_str = m.group(1).strip("()").strip().replace("\u2212", "-")
         else:
             exp_str = "".join(_SUPERSCRIPT_MAP[c] for c in m.group(2))
         if not re.fullmatch(r"[+\-]?\d+", exp_str):
-            raise FormulaError(f"Invalid scientific notation exponent near '{text[start:i + m.end()]}'")
-        return f"{base_num}e{exp_str}", i + m.end(), True
+            raise FormulaError(f"Invalid scientific notation exponent near '{text[start:sci_end]}'")
 
-    return base_num, i, False
+        prev_tok = tokens[-1] if tokens else None
+        prev2_tok = tokens[-2] if len(tokens) >= 2 else None
+        in_pow_exp = prev_tok is not None and (
+            prev_tok.kind == "SUP"
+            or (prev_tok.kind == "OP" and prev_tok.text in ("^", "**"))
+            or (
+                prev_tok.kind == "OP"
+                and prev_tok.text in ("+", "-")
+                and prev2_tok is not None
+                and prev2_tok.kind == "OP"
+                and prev2_tok.text in ("^", "**")
+            )
+        )
+        continues = sci_end < n and (text[sci_end] == "." or text[sci_end] in _DIGITS or text[sci_end] == "_")
+
+        if after_div:
+            sci_end_full = sci_end
+            if sci_end_full < n and text[sci_end_full] == ".":
+                sci_end_full += 1
+                while sci_end_full < n and text[sci_end_full] in _DIGITS:
+                    sci_end_full += 1
+            left_start = _factor_start(tokens, len(tokens) - 2)
+            left_txt = text[tokens[left_start].start : tokens[-2].end]
+            ten_pos = text.find("10", i)
+            sci_rhs = text[ten_pos:sci_end_full]
+            snippet = text[tokens[left_start].start : sci_end_full]
+            raise FormulaError(
+                f"'{snippet}' is ambiguous: write {left_txt}/({base_num}*{sci_rhs}) or ({left_txt}/{base_num})*{sci_rhs}"
+            )
+
+        if in_pow_exp or continues:
+            # Emit as normal product instead of folding into one literal.
+            op_pos = i
+            while op_pos < sci_end and text[op_pos].isspace():
+                op_pos += 1
+            ten_pos = text.find("10", op_pos + 1)
+            if text[op_pos] == "\u00d7":
+                return [_Tok("NUM", base_num, base_num, start, i, False)], i, False
+            return (
+                [
+                    _Tok("NUM", base_num, base_num, start, i, False),
+                    _Tok("OP", "*", text[op_pos], op_pos, op_pos + 1, op_pos > i),
+                ],
+                ten_pos,
+                True,
+            )
+
+        return [_Tok("NUM", f"{base_num}e{exp_str}", text[start:sci_end], start, sci_end, False)], sci_end, True
+
+    return [_Tok("NUM", base_num, base_num, start, i, False)], i, False
 
 
 def _tokenize(text: str) -> tuple[list[_Tok], bool]:
@@ -291,10 +350,14 @@ def _tokenize(text: str) -> tuple[list[_Tok], bool]:
             continue
 
         if ch in _DIGITS or (ch == "." and i + 1 < n and text[i + 1] in _DIGITS):
-            lit, end, sci_changed = _scan_number(text, i)
+            scanned, end, sci_changed = _scan_number(text, i, tokens)
             if sci_changed:
                 meaning_changed = True
-            tokens.append(_Tok("NUM", lit, text[i:end], i, end, space_before))
+            first = scanned[0]
+            tokens.append(
+                _Tok(first.kind, first.text, first.raw_text, first.start, first.end, space_before)
+            )
+            tokens.extend(scanned[1:])
             space_before = False
             i = end
             continue
@@ -337,10 +400,17 @@ def _tokenize(text: str) -> tuple[list[_Tok], bool]:
             i += 1
             continue
 
+        if ch in _OP_GLYPHS:
+            mapped = _OP_GLYPHS[ch]
+            tokens.append(_Tok("OP", mapped, ch, i, i + 1, space_before))
+            space_before = False
+            i += 1
+            continue
+
         if ch.isidentifier():
             ident_start = i
             i += 1
-            while i < n and text[i] != "\u03c0" and text[ident_start : i + 1].isidentifier():
+            while i < n and text[i] not in _IDENT_BREAK_CHARS and text[ident_start : i + 1].isidentifier():
                 i += 1
             raw_ident = text[ident_start:i]
             norm_ident = unicodedata.normalize("NFKC", raw_ident)
@@ -354,13 +424,6 @@ def _tokenize(text: str) -> tuple[list[_Tok], bool]:
             tokens.append(_Tok("OP", two, two, i, i + 2, space_before))
             space_before = False
             i += 2
-            continue
-
-        if ch in _OP_GLYPHS:
-            mapped = _OP_GLYPHS[ch]
-            tokens.append(_Tok("OP", mapped, ch, i, i + 1, space_before))
-            space_before = False
-            i += 1
             continue
 
         if ch in ("+", "-", "*", "/", "^", "=", "%", "<", ">"):
@@ -398,6 +461,47 @@ def _find_matching_rparen(tokens: list[_Tok], lparen_idx: int) -> int:
     return lparen_idx
 
 
+def _atom_start(tokens: list[_Tok], idx: int) -> int:
+    if idx < 0:
+        return 0
+    if tokens[idx].kind == "RPAREN":
+        lp = _find_matching_lparen(tokens, idx)
+        if lp > 0 and tokens[lp - 1].kind == "NAME" and tokens[lp - 1].text in _KNOWN_FUNCS:
+            return lp - 1
+        return lp
+    return idx
+
+
+def _factor_start(tokens: list[_Tok], idx: int) -> int:
+    cur = idx
+    while cur >= 0:
+        if tokens[cur].kind == "SUP":
+            if cur == 0:  # nothing before it to raise to a power
+                break
+            cur = _atom_start(tokens, cur - 1)
+            continue
+        atom_s = _atom_start(tokens, cur)
+        pow_check = atom_s - 1
+        while pow_check >= 1 and tokens[pow_check].kind == "OP" and tokens[pow_check].text in ("+", "-"):
+            if tokens[pow_check - 1].kind == "OP" and tokens[pow_check - 1].text in ("^", "**"):
+                pow_check -= 1
+                break
+            pow_check -= 1
+        else:
+            pow_check = atom_s - 1
+        if pow_check >= 1 and tokens[pow_check].kind == "OP" and tokens[pow_check].text in ("^", "**"):
+            cur = pow_check - 1
+            continue
+        cur = atom_s
+        break
+    while cur >= 1 and tokens[cur - 1].kind == "OP" and tokens[cur - 1].text in ("+", "-"):
+        if cur - 1 == 0 or tokens[cur - 2].kind in ("OP", "LPAREN", "COMMA"):
+            cur -= 1
+        else:
+            break
+    return cur
+
+
 def _should_insert_mul(prev: _Tok, curr: _Tok) -> bool:
     if _is_kw(prev) or _is_kw(curr):
         return False
@@ -427,6 +531,8 @@ def _validate_and_insert_mul(
         prev = tokens[i - 1] if i > 0 else None
 
         if tok.kind == "OP":
+            if tok.text in ("*", "/") and prev is not None and prev.kind == "OP" and prev.text == "*":
+                raise FormulaError(f"Two operators in a row near '{prev.raw_text}{tok.raw_text}'")
             if tok.text == "//":
                 raise FormulaError("Integer division '//' is not supported")
             if tok.text == "%":
@@ -500,38 +606,87 @@ def _validate_and_insert_mul(
                 f"Unknown function '{tok.text}'; for multiplication write {tok.text}*(...)"
             )
 
-        # Caret exponent directly followed by a name with no space: e^2x, x^2y.
-        if tok.kind == "OP" and tok.raw_text == "^" and prev is not None and nxt is not None:
-            base_start = _find_matching_lparen(tokens, i - 1) if prev.kind == "RPAREN" else i - 1
+        # Caret / ** exponent directly followed by a name or '(' with no space:
+        # e^2x, x^2y, e**2x, e^k(t-5), e^2(t-5) (while x^2(y+1) stays a product).
+        if tok.kind == "OP" and tok.text in ("^", "**") and prev is not None and nxt is not None:
+            base_start = _atom_start(tokens, i - 1)
             base_txt = text[tokens[base_start].start : prev.end]
+            op_txt = tok.raw_text
             if (
                 nxt.kind == "NUM"
                 and i + 2 < n
-                and tokens[i + 2].kind == "NAME"
                 and not tokens[i + 2].space_before
-                and not _is_kw(tokens[i + 2])
+                and (
+                    (tokens[i + 2].kind == "NAME" and not _is_kw(tokens[i + 2]))
+                    or (
+                        tokens[i + 2].kind == "LPAREN"
+                        and tokens[i + 2].text == "("
+                        and base_txt == "e"
+                    )
+                )
             ):
-                var_tok = tokens[i + 2]
-                snippet = f"{base_txt}^{nxt.raw_text}{var_tok.raw_text}"
+                rhs_end_idx = (
+                    _find_matching_rparen(tokens, i + 2)
+                    if tokens[i + 2].kind == "LPAREN"
+                    else i + 2
+                )
+                rhs_txt = text[tokens[i + 2].start : tokens[rhs_end_idx].end]
+                snippet = f"{base_txt}{op_txt}{nxt.raw_text}{rhs_txt}"
                 raise FormulaError(
-                    f"'{snippet}' is ambiguous: write {base_txt}^({nxt.raw_text}*{var_tok.raw_text}) or ({base_txt}^{nxt.raw_text})*{var_tok.raw_text}"
+                    f"'{snippet}' is ambiguous: write {base_txt}{op_txt}({nxt.raw_text}*{rhs_txt}) or ({base_txt}{op_txt}{nxt.raw_text})*{rhs_txt}"
+                )
+            if (
+                nxt.kind == "NAME"
+                and nxt.text not in _KNOWN_FUNCS
+                and not _is_kw(nxt)
+                and i + 2 < n
+                and tokens[i + 2].kind == "LPAREN"
+                and tokens[i + 2].text == "("
+                and not tokens[i + 2].space_before
+            ):
+                rhs_end_idx = _find_matching_rparen(tokens, i + 2)
+                rhs_txt = text[tokens[i + 2].start : tokens[rhs_end_idx].end]
+                snippet = f"{base_txt}{op_txt}{nxt.raw_text}{rhs_txt}"
+                raise FormulaError(
+                    f"'{snippet}' is ambiguous: write {base_txt}{op_txt}({nxt.raw_text}*{rhs_txt}) or ({base_txt}{op_txt}{nxt.raw_text})*{rhs_txt}"
                 )
             if (
                 nxt.kind == "OP"
                 and nxt.text in ("+", "-")
                 and i + 2 < n
-                and tokens[i + 2].kind == "NUM"
+                and tokens[i + 2].kind in ("NUM", "NAME")
                 and i + 3 < n
-                and tokens[i + 3].kind == "NAME"
                 and not tokens[i + 3].space_before
-                and not _is_kw(tokens[i + 3])
             ):
-                num_tok = tokens[i + 2]
-                var_tok = tokens[i + 3]
-                snippet = f"{base_txt}^{nxt.raw_text}{num_tok.raw_text}{var_tok.raw_text}"
-                raise FormulaError(
-                    f"'{snippet}' is ambiguous: write {base_txt}^({nxt.raw_text}{num_tok.raw_text}*{var_tok.raw_text}) or ({base_txt}^({nxt.raw_text}{num_tok.raw_text}))*{var_tok.raw_text}"
+                exp_tok = tokens[i + 2]
+                t3 = tokens[i + 3]
+                is_ambig = (
+                    (exp_tok.kind == "NUM" and t3.kind == "NAME" and not _is_kw(t3))
+                    or (
+                        exp_tok.kind == "NAME"
+                        and exp_tok.text not in _KNOWN_FUNCS
+                        and not _is_kw(exp_tok)
+                        and t3.kind == "LPAREN"
+                        and t3.text == "("
+                    )
+                    or (
+                        exp_tok.kind == "NUM"
+                        and t3.kind == "LPAREN"
+                        and t3.text == "("
+                        and base_txt == "e"
+                    )
                 )
+                if is_ambig:
+                    rhs_end_idx = (
+                        _find_matching_rparen(tokens, i + 3)
+                        if t3.kind == "LPAREN"
+                        else i + 3
+                    )
+                    rhs_txt = text[t3.start : tokens[rhs_end_idx].end]
+                    snippet = f"{base_txt}{op_txt}{nxt.raw_text}{exp_tok.raw_text}{rhs_txt}"
+                    raise FormulaError(
+                        f"'{snippet}' is ambiguous: write {base_txt}{op_txt}({nxt.raw_text}{exp_tok.raw_text}*{rhs_txt}) or ({base_txt}{op_txt}({nxt.raw_text}{exp_tok.raw_text}))*{rhs_txt}"
+                    )
 
     out_parts: list[str] = []
     for i, tok in enumerate(tokens):
@@ -544,21 +699,7 @@ def _validate_and_insert_mul(
 
             if _should_insert_mul(prev, tok):
                 # Check if left factor of implicit product is directly a divisor.
-                f_start = i - 1
-                if prev.kind == "RPAREN":
-                    f_start = _find_matching_lparen(tokens, i - 1)
-                    if f_start > 0 and tokens[f_start - 1].kind == "NAME" and tokens[f_start - 1].text in _KNOWN_FUNCS:
-                        f_start -= 1
-                elif prev.kind == "SUP":
-                    f_start = i - 2
-                    if f_start >= 0 and tokens[f_start].kind == "RPAREN":
-                        f_start = _find_matching_lparen(tokens, f_start)
-                elif prev.kind in ("NUM", "NAME") and i >= 2 and tokens[i - 2].kind == "OP" and tokens[i - 2].text in ("^", "**"):
-                    if i >= 3:
-                        f_start = i - 3
-                        if tokens[f_start].kind == "RPAREN":
-                            f_start = _find_matching_lparen(tokens, f_start)
-
+                f_start = _factor_start(tokens, i - 1)
                 div_idx = f_start - 1
                 if div_idx >= 1 and tokens[div_idx].kind == "OP" and tokens[div_idx].text == "/":
                     is_plain_num_fraction = (
@@ -573,9 +714,7 @@ def _validate_and_insert_mul(
                         )
                     )
                     if not is_plain_num_fraction:
-                        num_start = div_idx - 1
-                        if tokens[num_start].kind == "RPAREN":
-                            num_start = _find_matching_lparen(tokens, num_start)
+                        num_start = _factor_start(tokens, div_idx - 1)
                         rhs_end_idx = (
                             _find_matching_rparen(tokens, i)
                             if tok.kind == "LPAREN"

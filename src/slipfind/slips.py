@@ -511,7 +511,7 @@ def slips(p: Problem) -> Iterator[Slip]:
                 replace(left_raw, raw_out=p.raw_out or same_kind),
                 1,
             )
-            if q.unit in ("degF", "\u00b0F"):
+            if q.dim == "temperature" and q.offset != 0.0 and q.factor < 0.9:
                 c_val = (q.raw - 32.0) * 5.0 / 9.0
                 yield Slip(
                     f"{name}: converted to degC instead of K",

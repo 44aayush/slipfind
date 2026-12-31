@@ -10,6 +10,7 @@ import re
 # str.isdigit() is also true for superscripts such as "²".
 _DIGITS = "0123456789"
 
+MAX_QTY_LEN = 200
 MAX_UNIT_LEN = 200
 MAX_UNIT_DEPTH = 10
 MAX_UNIT_POWER = 12
@@ -286,7 +287,17 @@ _SUPERSCRIPT_MAP: dict[str, str] = {
     "\u207b": "-",
 }
 
-_MUL_CHARS = frozenset({"*", "\u00b7", "\u22c5"})
+_MUL_CHARS = frozenset({"*", "\u00b7", "\u0387", "\u22c5"})
+_TORQUE_SPLIT: dict[str, tuple[str, str]] = {
+    "Nm": ("N", "m"),
+    "kNm": ("kN", "m"),
+    "MNm": ("MN", "m"),
+    "Nmm": ("N", "mm"),
+}
+_SPACE_TEMP_RE = re.compile(r"(?:(?<![A-Za-z])deg|\u00b0)\s+([CF])(?![A-Za-z])")
+_PAREN_OFFSET_TEMP_RE = re.compile(r"^\(\s*(degC|\u00b0C|degF|\u00b0F)\s*\)$")
+_PLAIN_INT_RATIO_RE = re.compile(r"^[+-]?\d+/[+-]?\d+$")
+_PLAIN_DECIMAL_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 
 _QTY_RE = re.compile(
     r"^([+\-\u2212]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-\u2212]?\d+)?)\s*(.*)$"
@@ -406,12 +417,16 @@ def _parse_exponent(text: str, pos: int, full_unit: str) -> tuple[Fraction, int]
         inner = text[pos + 1 : close].strip().replace("\u2212", "-")
         if not inner:
             raise UnitError(f"Empty exponent '()' in '{full_unit}'")
+        inner = re.sub(r"\s*/\s*", "/", inner)
+        if len(inner) > 8 or (
+            not _PLAIN_DECIMAL_RE.fullmatch(inner)
+            and not _PLAIN_INT_RATIO_RE.fullmatch(inner)
+        ):
+            raise UnitError(f"Invalid exponent '({inner})' in '{full_unit}'")
         try:
             if "/" in inner:
-                parts = inner.split("/")
-                if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
-                    raise UnitError(f"Invalid exponent '({inner})' in '{full_unit}'")
-                exp = Fraction(parts[0].strip()) / Fraction(parts[1].strip())
+                num_s, den_s = inner.split("/", 1)
+                exp = Fraction(num_s) / Fraction(den_s)
             else:
                 exp = Fraction(inner)
         except (ValueError, ZeroDivisionError) as exc:
@@ -422,6 +437,10 @@ def _parse_exponent(text: str, pos: int, full_unit: str) -> tuple[Fraction, int]
         if m is None:
             raise UnitError(f"Invalid exponent in '{full_unit}'")
         raw_exp = m.group(1).replace("\u2212", "-")
+        if len(raw_exp) > 8:
+            raise UnitError(
+                f"Unit exponent '{raw_exp}' is too long in '{full_unit}'; write a fraction such as (1/3)"
+            )
         try:
             exp = Fraction(raw_exp)
         except ValueError as exc:
@@ -677,6 +696,18 @@ class _UnitParser:
                 after = self._peek()
                 if after is not None and after.kind == "POW":
                     raise UnitError(f"Repeated exponent on '{atom}' in '{self.text}'")
+                if atom == "ms" and power < 0:
+                    n = "" if power == -1 else f"^{-power}" if power.denominator == 1 else f"^({-power})"
+                    raise UnitError(
+                        f"'{atom}' with a negative power in '{self.text}' is ambiguous; "
+                        f"write m/s{n} for metres and seconds, or 1/ms{n} for milliseconds"
+                    )
+                if atom in _TORQUE_SPLIT and power != 1:
+                    f_part, l_part = _TORQUE_SPLIT[atom]
+                    p_str = str(power.numerator) if power.denominator == 1 else f"({power})"
+                    raise UnitError(
+                        f"'{self.text}' is ambiguous; write {f_part}*{l_part}^{p_str} or ({f_part}*{l_part})^{p_str}"
+                    )
 
             return [_AtomOcc(atom, info[0], info[1], sign * power)]
 
@@ -803,18 +834,59 @@ def _is_torque_compound(occs: list[_AtomOcc]) -> bool:
     return False
 
 
+def _normalize_unit_text(unit_text: str) -> str:
+    return _SPACE_TEMP_RE.sub(
+        lambda m: f"{'deg' if m.group(0).startswith('deg') else '\u00b0'}{m.group(1)}",
+        unit_text,
+    )
+
+
+def _check_lb_as_force(
+    occs: list[_AtomOcc], dim_vec: _DimVec, raw_unit_text: str
+) -> None:
+    lb_power = sum((o.power for o in occs if o.atom in ("lb", "lbs")), Fraction(0))
+    if lb_power != 1 or len(occs) < 2:
+        return
+    other_dim = _add_dim(dim_vec, _vec(M=1), Fraction(-1))
+    if other_dim == _vec(L=-2):
+        len_atoms = [o.atom for o in occs if o.atom not in ("lb", "lbs")]
+        if "in" in len_atoms:
+            raise UnitError(
+                f"lb is mass, not force in '{raw_unit_text}'; write psi or lbf/in^2"
+            )
+        len_name = len_atoms[0] if len_atoms else "in"
+        raise UnitError(
+            f"lb is mass, not force in '{raw_unit_text}'; write lbf/{len_name}^2 (or psi / lbf/in^2)"
+        )
+    if other_dim == _vec(L=1):
+        len_atoms = [o.atom for o in occs if o.atom not in ("lb", "lbs")]
+        if "ft" in len_atoms:
+            raise UnitError(
+                f"lb is mass, not force in '{raw_unit_text}'; write lbf*ft"
+            )
+        len_name = len_atoms[0] if len_atoms else "ft"
+        raise UnitError(
+            f"lb is mass, not force in '{raw_unit_text}'; write lbf*{len_name} (or lbf*ft)"
+        )
+
+
 def _parse_unit_expr(
     unit_text: str,
 ) -> tuple[float, float, str | None, tuple[PowerSlip, ...], bool]:
     if len(unit_text) > MAX_UNIT_LEN:
         raise UnitError(f"Unit expression is too long in '{unit_text}'")
 
-    if unit_text in _STANDALONE_OFFSET_UNITS:
-        factor, offset, dim = _STANDALONE_OFFSET_UNITS[unit_text]
+    norm_text = _normalize_unit_text(unit_text)
+    paren_temp = _PAREN_OFFSET_TEMP_RE.match(norm_text)
+    if paren_temp is not None:
+        norm_text = paren_temp.group(1)
+
+    if norm_text in _STANDALONE_OFFSET_UNITS:
+        factor, offset, dim = _STANDALONE_OFFSET_UNITS[norm_text]
         return factor, offset, dim, (), False
 
-    tokens = _tokenize_unit(unit_text)
-    parser = _UnitParser(unit_text, tokens)
+    tokens = _tokenize_unit(norm_text)
+    parser = _UnitParser(norm_text, tokens)
     occs = parser.parse_expr(0, 0)
     if parser.pos != len(tokens):
         bad = tokens[parser.pos]
@@ -831,6 +903,8 @@ def _parse_unit_expr(
         dim_vec = _add_dim(dim_vec, occ.dim_vec, occ.power)
         if occ.power.denominator != 1:
             all_int_powers = False
+
+    _check_lb_as_force(occs, dim_vec, unit_text)
 
     total_frac: Fraction | None = None
     try:
@@ -899,6 +973,8 @@ def _split_number_and_unit(stripped: str) -> tuple[str, str]:
 
 def parse_quantity(text: str) -> Quantity:
     """Parse a string like '2.5kg', '-24.2', or '25degC' into a Quantity."""
+    if len(text) > MAX_QTY_LEN:
+        raise UnitError(f"Quantity is too long ({len(text)} chars; maximum is {MAX_QTY_LEN})")
     stripped = text.strip()
     if not stripped:
         raise UnitError("Expected a number, got empty string")

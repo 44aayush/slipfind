@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import time
 
@@ -26,6 +26,7 @@ class Match:
     value: float
     tier: int
     alternatives: tuple[str, ...] = ()
+    problem: Problem | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,10 @@ def tolerance_from_text(number_text: str, factor: float = 1.0) -> float:
     for sep in ("e", "E"):
         if sep in s:
             mantissa, exp_str = s.split(sep, 1)
-            exp = int(exp_str)
+            try:
+                exp = int(exp_str)
+            except ValueError as exc:
+                raise UnitError(f"Number exponent out of range in '{number_text}'") from exc
             break
     else:
         mantissa = s
@@ -200,6 +204,7 @@ def _merge_matches(raw_matches: list[tuple[Slip, float]], got: float) -> list[Ma
             value=rep_val,
             tier=rep_slip.tier,
             alternatives=tuple(alts),
+            problem=rep_slip.problem,
         )
         for rep_slip, rep_val, alts in clusters
     ]
@@ -215,22 +220,21 @@ def diagnose(
     correct = evaluate_problem(problem)
     readings: list[tuple[float, int | None]] = [(tolerance, None), *looser]
 
-    # (a) Formula match at any reading, strict first.
-    for tol, sf in readings:
-        if _is_match(correct, got_value, tol):
-            return Report(
-                correct=correct,
-                matches_formula=True,
-                singles=[],
-                tried=0,
-                expected_luck=None,
-                pairs=[],
-                pairs_tried=0,
-                pair_expected_luck=None,
-                pairs_skipped_reason=None,
-                tolerance=tol,
-                read_as_sigfigs=sf,
-            )
+    # 1. Strict formula match.
+    if _is_match(correct, got_value, tolerance):
+        return Report(
+            correct=correct,
+            matches_formula=True,
+            singles=[],
+            tried=0,
+            expected_luck=None,
+            pairs=[],
+            pairs_tried=0,
+            pair_expected_luck=None,
+            pairs_skipped_reason=None,
+            tolerance=tolerance,
+            read_as_sigfigs=None,
+        )
 
     max_tol = max(tol for tol, _ in readings)
     root_key = _problem_key(problem)
@@ -267,8 +271,47 @@ def diagnose(
         if _is_match(val, got_value, max_tol):
             candidate_singles.append((slip, val))
 
-    # (b) Single slips, strict reading first, then looser.
-    for tol, sf in readings:
+    # 2. Strict single slips.
+    strict_singles = [
+        (s, v) for s, v in candidate_singles if _is_match(v, got_value, tolerance)
+    ]
+    if strict_singles:
+        merged_singles = _merge_matches(strict_singles, got_value)
+        best_single_val = merged_singles[0].value
+        expected_luck = _estimate_luck(all_vals, best_single_val, got_value, tolerance)
+        return Report(
+            correct=correct,
+            matches_formula=False,
+            singles=merged_singles,
+            tried=tried,
+            expected_luck=expected_luck,
+            pairs=[],
+            pairs_tried=0,
+            pair_expected_luck=None,
+            pairs_skipped_reason=None,
+            tolerance=tolerance,
+            read_as_sigfigs=None,
+        )
+
+    # 3. Looser formula match.
+    for tol, sf in looser:
+        if _is_match(correct, got_value, tol):
+            return Report(
+                correct=correct,
+                matches_formula=True,
+                singles=[],
+                tried=tried,
+                expected_luck=None,
+                pairs=[],
+                pairs_tried=0,
+                pair_expected_luck=None,
+                pairs_skipped_reason=None,
+                tolerance=tol,
+                read_as_sigfigs=sf,
+            )
+
+    # 4. Looser single slips.
+    for tol, sf in looser:
         matched_singles = [
             (s, v) for s, v in candidate_singles if _is_match(v, got_value, tol)
         ]

@@ -222,31 +222,35 @@ def _print_solution(sol: Solution, show_all: bool) -> int:
     return 1
 
 
+def _silence_stdout() -> None:
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point returning 0 (found/match), 1 (none), 2 (input error), or 3 (internal)."""
     _configure_streams()
     args = sys.argv[1:] if argv is None else argv
+    code = 0
     try:
-        formula, raw_assignments, got_text, show_all = _parse_args(args)
-        sol = solve(formula, raw_assignments, got_text)
-        code = _print_solution(sol, show_all)
-        sys.stdout.flush()
-        return code
-    except SystemExit as exc:
         try:
+            formula, raw_assignments, got_text, show_all = _parse_args(args)
+            sol = solve(formula, raw_assignments, got_text)
+            code = _print_solution(sol, show_all)
             if sys.stdout is not None:
                 sys.stdout.flush()
-        except BrokenPipeError:
-            pass
-        return int(exc.code) if isinstance(exc.code, int) else 0
+            return code
+        except SystemExit as exc:
+            if sys.stdout is not None:
+                sys.stdout.flush()
+            return int(exc.code) if isinstance(exc.code, int) else 0
     except BrokenPipeError:
-        try:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
-            os.close(devnull)
-        except Exception:
-            pass
-        return 0
+        _silence_stdout()
+        return code
     except _UsageError as exc:
         print(f"slipfind: {exc}", file=sys.stderr)
         return 2
@@ -255,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"slipfind: {msg}", file=sys.stderr)
         return 2
     except Exception as exc:
+        _silence_stdout()
         try:
             print(f"slipfind: internal error: {exc}", file=sys.stderr)
         except Exception:

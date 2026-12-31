@@ -16,6 +16,7 @@ from slipfind.api import InputError, inspect_formula, solve, solve_json
 from slipfind.cli import main
 from slipfind.expr import FormulaError, parse_formula
 from slipfind.units import UnitError, parse_quantity
+from slipfind.worked import symbolic_tree
 
 
 def _run(capsys, argv: list[str]) -> tuple[int, str, str]:
@@ -208,6 +209,7 @@ def test_api_solve_inspect_and_json() -> None:
         "names": ["m", "v"],
         "read_as": "2*m*v^2",
         "target": "F",
+        "tree": symbolic_tree(parse_formula("2*m*v^2").tree),
     }
     bad_info = inspect_formula("1/2x")
     assert bad_info["ok"] is False
@@ -354,6 +356,10 @@ def test_random_garbage_strings_only_raise_expected_errors() -> None:
         " +-*/^()[]{},.=<>!:#'\"_@\\`\t\n\u00b2\u00b3\u2074\u207b\u00b9"
         "\u00d7\u00b7\u22c5\u00f7\u2212\u03c0\u221a\u03b8\u00b5\u00b0"
     )
+    # A leading superscript once sent the ambiguity check into an endless loop.
+    for start in ("²", "²x/2x", "⁻¹(a)/2x"):
+        with pytest.raises(FormulaError):
+            parse_formula(start)
     for _ in range(500):
         length = rng.randint(0, 40)
         s = "".join(rng.choice(alphabet) for _ in range(length))
@@ -365,3 +371,180 @@ def test_random_garbage_strings_only_raise_expected_errors() -> None:
             parse_quantity(s)
         except UnitError:
             pass
+
+
+def test_feedback_items_1_to_9(capsys) -> None:
+    # 1. Middle dot U+00B7 and Greek ano teleia U+0387 multiply instead of joining identifiers
+    i1 = inspect_formula("F = m\u00b7a")
+    assert i1["ok"] is True
+    assert i1["names"] == ["m", "a"]
+    assert i1["target"] == "F"
+    assert i1["read_as"] == "m*a"
+
+    i2 = inspect_formula("n\u00b7R\u00b7T/V")
+    assert i2["ok"] is True and i2["names"] == ["n", "R", "T", "V"]
+
+    i3 = inspect_formula("F = m\u0387a")
+    assert i3["ok"] is True and i3["names"] == ["m", "a"]
+
+    # 2. number×10^n must not bind tighter than operator before it
+    sol_pow = solve("pi*r^2\u00d710^-6", {"r": "3"}, "2.8e-5")
+    assert math.isclose(sol_pow.report.correct, math.pi * 9.0 * 1e-6, rel_tol=1e-12)
+    assert f"{sol_pow.report.correct:.6g}" == "2.82743e-05"
+
+    sol_pow2 = solve("pi*r**2\u00d710^-6", {"r": "3"}, "2.8e-5")
+    assert math.isclose(sol_pow2.report.correct, math.pi * 9.0 * 1e-6, rel_tol=1e-12)
+
+    pf_frac_exp = parse_formula("2\u00d710^3.5")
+    assert math.isclose(
+        solve("2\u00d710^3.5", {}, "6324").report.correct,
+        2.0 * (10.0 ** 3.5),
+        rel_tol=1e-12,
+    )
+    assert pf_frac_exp.tree is not None
+
+    with pytest.raises(FormulaError, match="a/\\(2\\*10\\^3\\)"):
+        parse_formula("a/2\u00d710^3")
+
+    # 3. Unit spellings: ms^-1, deg C / deg F / (degC), kNm^2, lb as force
+    for bad_ms in ("10 ms^-1", "10 ms^-2", "10 ms\u207b\u00b9"):
+        with pytest.raises(UnitError, match="1/ms"):
+            parse_quantity(bad_ms)
+    assert parse_quantity("10 1/ms").value == 10000.0
+
+    for c_str in ("25 deg C", "25 \u00b0 C", "25 (degC)"):
+        qc = parse_quantity(c_str)
+        assert qc.dim == "temperature"
+        assert math.isclose(qc.value, 298.15)
+        assert qc.offset == 273.15
+
+    for f_str in ("77 deg F", "77 \u00b0 F"):
+        qf = parse_quantity(f_str)
+        assert qf.dim == "temperature"
+        assert math.isclose(qf.value, 298.15)
+
+    q_cp = parse_quantity("4184 J/(kg*deg C)")
+    assert q_cp.offset == 0.0 and q_cp.factor == 1.0 and q_cp.value == 4184.0
+
+    for bad_trq in ("5 kNm^2", "5 kNm^-2", "5 kNm2", "5 Nm^2", "5 MNm^2", "5 Nmm^2"):
+        with pytest.raises(UnitError, match="ambiguous"):
+            parse_quantity(bad_trq)
+
+    with pytest.raises(UnitError, match="psi"):
+        parse_quantity("10 lb/in^2")
+    with pytest.raises(UnitError, match="lbf"):
+        parse_quantity("10 lb/ft^2")
+    for bad_lb in ("10 ft lb", "10 lb*ft", "10 in lb"):
+        with pytest.raises(UnitError, match="lbf\\*ft"):
+            parse_quantity(bad_lb)
+    assert parse_quantity("10 lb/ft^3").dim == "density"
+    assert parse_quantity("10 lb/s").value == 10.0 * 0.45359237
+
+    # 4. Reading order: strict single slips beat looser formula match
+    code_g, out_g, _ = _run(capsys, ["m*g", "m=100kg", "g=9.81", "--got", "1000"])
+    assert code_g == 0
+    assert "used g = 10" in out_g
+    assert "matches the formula" not in out_g
+
+    # 5. Ambiguous divisors & caret/power ambiguities
+    for ambig in (
+        "1/x^(2) y",
+        "a/b^-2 c",
+        "1/-2x",
+        "1/sin(x)^2 y",
+        "1/\u221a(x)^2 y",
+        "e^k(t-5)",
+        "e**2x",
+    ):
+        with pytest.raises(FormulaError, match="ambiguous"):
+            parse_formula(ambig)
+    assert parse_formula("x^2(y+1)").read_as == "x^2*(y+1)"
+    for ambig in ("N/6.02×10^(23)", "N/6.02·10^23", "N/6.02 ⋅ 10²³", "N/6.02x10^( -3 )"):
+        with pytest.raises(FormulaError, match="ambiguous"):
+            parse_formula(ambig)
+    for doubled in ("a··b", "a××b", "a*×b"):
+        with pytest.raises(FormulaError, match="Two operators"):
+            parse_formula(doubled)
+    assert parse_quantity("5 m^(1 / 2)").value == 5.0
+    with pytest.raises(UnitError, match=r"m/s\^2"):
+        parse_quantity("9.81 ms^-2")
+
+    # 6. Long/exponential unit power does not hang
+    with pytest.raises(UnitError):
+        parse_quantity("5 m^(1e10000000)")
+
+    # 7. solve() error fields and 200-char parse_quantity cap
+    with pytest.raises(InputError) as exc_miss:
+        solve("a+b+c", {"a": "1"}, "5")
+    assert exc_miss.value.field == "input:b"
+    assert "b" in exc_miss.value.message and "c" in exc_miss.value.message
+
+    with pytest.raises(InputError) as exc_extra:
+        solve("a+b", {"a": "1", "b": "2", "x": "3"}, "3")
+    assert exc_extra.value.field == "input:x"
+
+    with pytest.raises(InputError) as exc_hint:
+        solve("5kg*g", {"g": "9.81"}, "49")
+    assert exc_hint.value.field == "formula"
+
+    with pytest.raises(InputError) as exc_mu:
+        solve("\u00b5*N", {"\u00b5": "bad", "N": "10"}, "3")
+    assert exc_mu.value.field == "input:\u00b5"
+
+    huge_num = "1e-" + "9" * 5000
+    with pytest.raises(UnitError):
+        parse_quantity(huge_num)
+    with pytest.raises(InputError) as exc_huge_in:
+        solve("x", {"x": huge_num}, "1")
+    assert exc_huge_in.value.field == "input:x"
+    with pytest.raises(InputError) as exc_huge_got:
+        solve("x", {"x": "1"}, huge_num)
+    assert exc_huge_got.value.field == "got"
+
+    # 8. Broken pipe (--help | true) and /dev/full exit codes
+    repo_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repo_root / "src")
+
+    p_pipe = subprocess.Popen(
+        [sys.executable, "-m", "slipfind", "--help"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert p_pipe.stdout is not None
+    p_pipe.stdout.close()
+    rc_pipe = p_pipe.wait()
+    err_pipe = p_pipe.stderr.read().decode("utf-8", errors="replace") if p_pipe.stderr else ""
+    assert rc_pipe == 0
+    assert err_pipe == ""
+
+    dev_full = Path("/dev/full")
+    if dev_full.exists():
+        for cli_args in (["--help"], ["a+b", "a=1", "b=2", "--got", "3"]):
+            with open(dev_full, "wb") as full_out:
+                proc_full = subprocess.run(
+                    [sys.executable, "-m", "slipfind", *cli_args],
+                    stdout=full_out,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+            assert proc_full.returncode == 3
+            assert "Traceback" not in proc_full.stderr
+            assert proc_full.stderr.count("\n") == 1
+            assert proc_full.stderr.startswith("slipfind: internal error:")
+
+    # 9. Displayed value overflow raises InputError on got
+    with pytest.raises(InputError) as exc_range:
+        solve("a", {"a": "1e300"}, "1e-300mm^12")
+    assert exc_range.value.field == "got"
+    assert "out of range" in exc_range.value.message
+
+    res_range = json.loads(
+        solve_json(json.dumps({"formula": "a", "inputs": {"a": "1e300"}, "got": "1e-300mm^12"}))
+    )
+    assert res_range["ok"] is False
+    assert res_range["field"] == "got"
+    assert "out of range" in res_range["error"]

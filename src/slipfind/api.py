@@ -18,12 +18,12 @@ from slipfind.expr import (
     names_in_expr,
     parse_formula,
     render,
-    required_vars,
     required_vars_in_order,
 )
 from slipfind.search import Match, Report, diagnose, tolerances_from_text
 from slipfind.slips import Problem
 from slipfind.units import Quantity, UnitError, is_known_unit_atom, parse_quantity
+from slipfind.worked import right_tree, symbolic_tree, worked_tree
 
 
 class InputError(ValueError):
@@ -48,6 +48,7 @@ class Solution:
     is_angle: bool
     matches_degrees: bool
     looser_sigfigs: tuple[int, ...] = ()
+    problem: Problem | None = None
 
 
 def is_valid_var_name(name: str) -> bool:
@@ -85,38 +86,52 @@ def solve(formula: str, inputs: Mapping[str, str], got: str) -> Solution:
         raise InputError("formula", str(exc)) from exc
 
     norm_inputs: dict[str, str] = {}
+    norm_to_raw: dict[str, str] = {}
     for raw_name, val_str in inputs.items():
         name = unicodedata.normalize("NFKC", raw_name)
         if not is_valid_var_name(name):
             raise InputError(f"input:{raw_name}", f"invalid variable name '{raw_name}'")
         if name in norm_inputs:
-            raise InputError(f"input:{name}", f"duplicate input '{name}'")
+            raise InputError(f"input:{raw_name}", f"duplicate input '{name}'")
         norm_inputs[name] = val_str
+        norm_to_raw[name] = raw_name
 
     used_names = names_in_expr(parsed.tree)
-    req_names = required_vars(parsed.tree)
+    req_order = required_vars_in_order(parsed.tree)
 
-    missing = sorted(req_names - set(norm_inputs))
-    if missing:
-        unit_like = [m for m in missing if is_known_unit_atom(m)]
-        hint = ""
+    missing_in_order = [name for name in req_order if name not in norm_inputs]
+    if missing_in_order:
+        missing_sorted = sorted(missing_in_order)
+        unit_like = [m for m in missing_sorted if is_known_unit_atom(m)]
         if unit_like:
             hint = (
                 f"; '{unit_like[0]}' looks like a unit — give units with the input values instead"
             )
-        raise InputError("formula", f"missing input(s): {', '.join(missing)}{hint}")
+            field = "formula"
+        else:
+            hint = ""
+            field = f"input:{missing_in_order[0]}"
+        raise InputError(field, f"missing input(s): {', '.join(missing_sorted)}{hint}")
 
     extra = sorted(set(norm_inputs) - used_names)
     if extra:
-        raise InputError("formula", f"input(s) not in formula: {', '.join(extra)}")
+        first_extra_raw = next(
+            raw_name
+            for raw_name in inputs
+            if unicodedata.normalize("NFKC", raw_name) not in used_names
+        )
+        raise InputError(
+            f"input:{first_extra_raw}", f"input(s) not in formula: {', '.join(extra)}"
+        )
 
     quantities: dict[str, Quantity] = {}
     notes: list[str] = []
     for name, val_str in norm_inputs.items():
+        raw_name = norm_to_raw[name]
         try:
             q = parse_quantity(val_str)
         except UnitError as exc:
-            raise InputError(f"input:{name}", f"{name}: {exc}") from exc
+            raise InputError(f"input:{raw_name}", f"{name}: {exc}") from exc
         quantities[name] = q
         note = _check_ambiguous_unit_note(q, val_str)
         if note is not None:
@@ -157,6 +172,10 @@ def solve(formula: str, inputs: Mapping[str, str], got: str) -> Solution:
             "formula", "the formula has no finite value with these inputs"
         ) from exc
 
+    disp_correct = _display_val(report.correct, got_q)
+    if not math.isfinite(disp_correct):
+        raise InputError("got", "the unit is out of range for this answer")
+
     is_angle = isinstance(parsed.tree, Call) and parsed.tree.func in INV_TRIG_FUNCS
     matches_degrees = False
     if got_q.unit is None and is_angle:
@@ -166,13 +185,19 @@ def solve(formula: str, inputs: Mapping[str, str], got: str) -> Solution:
         ):
             for tol, sf in readings:
                 if abs(deg_val - got_q.value) <= tol + 1e-9 * abs(got_q.value):
+                    has_strict_single = bool(report.singles and report.read_as_sigfigs is None)
                     if (
                         sf is None
-                        or (not report.matches_formula and not report.singles and not report.pairs)
                         or (
-                            report.read_as_sigfigs is not None
-                            and not report.matches_formula
-                            and (report.tolerance is None or tol <= report.tolerance)
+                            not has_strict_single
+                            and (
+                                (not report.matches_formula and not report.singles and not report.pairs)
+                                or (
+                                    report.read_as_sigfigs is not None
+                                    and not report.matches_formula
+                                    and (report.tolerance is None or tol <= report.tolerance)
+                                )
+                            )
                         )
                     ):
                         matches_degrees = True
@@ -190,6 +215,7 @@ def solve(formula: str, inputs: Mapping[str, str], got: str) -> Solution:
         is_angle=is_angle,
         matches_degrees=matches_degrees,
         looser_sigfigs=looser_sigfigs,
+        problem=problem,
     )
 
 
@@ -206,6 +232,7 @@ def inspect_formula(formula: str) -> dict[str, object]:
         "names": required_vars_in_order(parsed.tree),
         "read_as": render(parsed.tree),
         "target": parsed.target,
+        "tree": symbolic_tree(parsed.tree),
     }
 
 
@@ -297,15 +324,23 @@ def solve_json(payload: str) -> str:
     luck_text = format_luck(luck) if luck is not None else None
 
     correct_disp = _display_val(report.correct, got_q)
+    right_node = right_tree(sol.problem) if sol.problem is not None else None
+    right_sym = symbolic_tree(sol.parsed.tree)
     matches_json = []
     for m in raw_matches:
         m_val = _display_val(m.value, got_q)
+        worked_node = (
+            worked_tree(sol.problem, m.problem)
+            if sol.problem is not None and m.problem is not None
+            else None
+        )
         matches_json.append(
             {
                 "label": m.label,
                 "value": m_val if math.isfinite(m_val) else None,
                 "alternatives": list(m.alternatives),
                 "tier": m.tier,
+                "worked": worked_node,
             }
         )
 
@@ -316,6 +351,8 @@ def solve_json(payload: str) -> str:
         "correct": f"{correct_disp:.6g}",
         "got": got_q.number_text,
         "unit": got_q.unit,
+        "right": right_node,
+        "right_symbolic": right_sym,
         "matches": matches_json,
         "tried": report.tried,
         "pairs_tried": report.pairs_tried,
