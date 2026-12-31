@@ -216,3 +216,31 @@ def test_acceptance_8_input_pairs_performance() -> None:
     elapsed = time.monotonic() - t0
     assert elapsed < 3.0
     assert rep.tried > 0
+
+
+def test_tolerances_from_text_and_looser_diagnose() -> None:
+    from slipfind.search import tolerances_from_text
+
+    assert tolerances_from_text("34900") == [(0.5, None), (5.0, 4), (50.0, 3)]
+    assert tolerances_from_text("1000") == [(0.5, None), (5.0, 3), (50.0, 2)]
+    assert tolerances_from_text("300") == [(0.5, None), (5.0, 2)]
+    assert tolerances_from_text("20") == [(0.5, None)]
+    assert tolerances_from_text("34900.") == [(0.5, None)]
+    assert tolerances_from_text("3.49e4") == [(50.0, None)]
+
+    # Strict reading takes precedence over looser reading
+    p = Problem(
+        tree=parse_expr("n*R*T/V"),
+        inputs={
+            "n": parse_quantity("1.4"),
+            "R": parse_quantity("8.314"),
+            "T": parse_quantity("30degC"),
+            "V": parse_quantity("0.01"),
+        },
+    )
+    tols = tolerances_from_text("34900")
+    rep = diagnose(p, 34900.0, tols[0][0], looser=tols[1:])
+    assert rep.singles[0].label == "T: left in degC, not converted to K"
+    assert rep.read_as_sigfigs == 3
+    assert rep.tolerance == 50.0
+    assert rep.expected_luck is not None

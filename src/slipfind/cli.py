@@ -2,24 +2,14 @@
 
 from __future__ import annotations
 
-import keyword
-import math
+import os
 import sys
 import unicodedata
 
 from slipfind import __version__
-from slipfind.expr import (
-    INV_TRIG_FUNCS,
-    Call,
-    FormulaError,
-    Undefined,
-    names_in_expr,
-    parse_expr,
-    required_vars,
-)
-from slipfind.search import Match, Report, diagnose, tolerance_from_text
-from slipfind.slips import Problem
-from slipfind.units import Quantity, UnitError, parse_quantity
+from slipfind.api import InputError, Solution, format_luck, is_valid_var_name, solve
+from slipfind.search import Match
+from slipfind.units import Quantity
 
 DEFAULT_TOP_MATCHES = 5
 
@@ -30,6 +20,12 @@ Options:
   --all               Show all matching slips (default: top 5)
   --version           Show version and exit
   -h, --help          Show this help message and exit
+
+Exit codes:
+  0  Slip found or number matches
+  1  No slip found
+  2  Input problem
+  3  Internal error
 """
 
 
@@ -37,10 +33,25 @@ class _UsageError(ValueError):
     """Raised for invalid CLI arguments or inputs."""
 
 
-def _is_valid_var_name(name: str) -> bool:
-    if name == "lambda":
-        return True
-    return name.isidentifier() and not keyword.iskeyword(name)
+def _configure_streams() -> None:
+    has_io_encoding = bool(os.environ.get("PYTHONIOENCODING"))
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            is_tty = bool(stream.isatty())
+        except Exception:
+            is_tty = False
+        try:
+            if not is_tty and not has_io_encoding:
+                reconfigure(encoding="utf-8", errors="backslashreplace")
+            else:
+                reconfigure(errors="backslashreplace")
+        except Exception:
+            pass
 
 
 def _parse_args(argv: list[str]) -> tuple[str, dict[str, str], str, bool]:
@@ -103,7 +114,7 @@ def _parse_args(argv: list[str]) -> tuple[str, dict[str, str], str, bool]:
             raise _UsageError(f"expected NAME=VALUE, got '{item}'")
         raw_name, val_str = item.split("=", 1)
         name = unicodedata.normalize("NFKC", raw_name)
-        if not _is_valid_var_name(name):
+        if not is_valid_var_name(name):
             raise _UsageError(f"invalid variable name '{raw_name}'")
         if name in assignments:
             raise _UsageError(f"duplicate input '{name}'")
@@ -119,14 +130,6 @@ def _fmt_si(si_val: float, got: Quantity) -> str:
     return f"{si_val:.6g}"
 
 
-def _fmt_luck(luck: float) -> str:
-    if luck < 0.01:
-        return "less than 0.01"
-    if luck >= 100.0:
-        return f"about {luck:.0f}"
-    return f"about {luck:.2g}"
-
-
 def _print_matches(matches: list[Match], got: Quantity, show_all: bool) -> None:
     shown = matches if show_all else matches[:DEFAULT_TOP_MATCHES]
     for idx, m in enumerate(shown, start=1):
@@ -139,33 +142,31 @@ def _print_matches(matches: list[Match], got: Quantity, show_all: bool) -> None:
         print(f"  ... {extra} more (pass --all to show all)")
 
 
-def _check_ambiguous_unit_note(q: Quantity, raw_text: str) -> str | None:
-    stripped = raw_text.strip()
-    if q.dim == "charge" and q.unit == "C" and stripped.endswith("C"):
-        return f"Note: read {stripped} as coulombs; write {q.number_text}degC for Celsius"
-    if q.dim == "capacitance" and q.unit == "F" and stripped.endswith("F"):
-        return f"Note: read {stripped} as farads; write {q.number_text}degF for Fahrenheit"
-    return None
+def _print_solution(sol: Solution, show_all: bool) -> int:
+    report = sol.report
+    got = sol.got
 
+    for note in sol.notes:
+        print(note)
 
-def _print_report(
-    report: Report,
-    got: Quantity,
-    tolerance: float,
-    show_all: bool,
-    is_angle: bool,
-) -> int:
+    if sol.parsed.read_as is not None:
+        print(f"Read formula as  {sol.parsed.read_as}")
+
     got_disp = f"{got.number_text} {got.unit}" if got.unit is not None else got.number_text
     print(f"Formula gives  {_fmt_si(report.correct, got)}")
     print(f"You got        {got_disp}")
     print()
 
-    if got.unit is None and is_angle:
-        deg_val = report.correct * 180.0 / math.pi
-        if math.isfinite(deg_val) and abs(deg_val - got.value) <= tolerance + 1e-9 * abs(got.value):
-            print("Your number is the formula's answer in degrees; the formula itself gives radians.")
-            print("Write --got with deg to compare them directly.")
-            return 0
+    if report.read_as_sigfigs is not None:
+        print(
+            f"Read {got.number_text} as rounded to {report.read_as_sigfigs} significant figures. "
+            f"If the zeros are exact, write {got.number_text}. with a decimal point."
+        )
+
+    if sol.matches_degrees:
+        print("Your number is the formula's answer in degrees; the formula itself gives radians.")
+        print("Write --got with deg to compare them directly.")
+        return 0
 
     if report.matches_formula:
         print("Your number matches the formula.")
@@ -181,7 +182,7 @@ def _print_report(
             print("Too few digits to judge luck: treat these as hints.")
         else:
             print(
-                f"Tried {report.tried} slips. Expect {_fmt_luck(report.expected_luck)} to match by luck."
+                f"Tried {report.tried} slips. Expect {format_luck(report.expected_luck)} to match by luck."
             )
             if report.expected_luck > 0.5:
                 print(
@@ -204,7 +205,7 @@ def _print_report(
         else:
             print(
                 f"Tried {report.pairs_tried} pairs. "
-                f"Expect {_fmt_luck(report.pair_expected_luck)} to match by luck."
+                f"Expect {format_luck(report.pair_expected_luck)} to match by luck."
             )
         return 0
 
@@ -214,70 +215,48 @@ def _print_report(
         print(report.pairs_skipped_reason)
     else:
         print(f"Tried {report.tried} single slips and {report.pairs_tried} pairs.")
+    if sol.looser_sigfigs:
+        sf_list = " or ".join(str(sf) for sf in sol.looser_sigfigs)
+        print(f"Also tried {got.number_text} as rounded to {sf_list} significant figures.")
     print("The slip may be in the formula itself, or one slipfind does not know.")
     return 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point returning exit status 0 (found/match), 1 (none), or 2 (error)."""
+    """CLI entry point returning 0 (found/match), 1 (none), 2 (input error), or 3 (internal)."""
+    _configure_streams()
     args = sys.argv[1:] if argv is None else argv
     try:
         formula, raw_assignments, got_text, show_all = _parse_args(args)
-        tree = parse_expr(formula)
-
-        used_names = names_in_expr(tree)
-        req_names = required_vars(tree)
-
-        missing = sorted(req_names - set(raw_assignments))
-        if missing:
-            raise _UsageError(f"missing input(s): {', '.join(missing)}")
-
-        extra = sorted(set(raw_assignments) - used_names)
-        if extra:
-            raise _UsageError(f"input(s) not in formula: {', '.join(extra)}")
-
-        inputs: dict[str, Quantity] = {}
-        unit_notes: list[str] = []
-        for name, val_str in raw_assignments.items():
-            try:
-                q = parse_quantity(val_str)
-            except UnitError as exc:
-                raise _UsageError(f"{name}: {exc}") from exc
-            inputs[name] = q
-            note = _check_ambiguous_unit_note(q, val_str)
-            if note is not None:
-                unit_notes.append(note)
-
-        try:
-            got = parse_quantity(got_text)
-        except UnitError as exc:
-            raise _UsageError(f"--got: {exc}") from exc
-
-        got_note = _check_ambiguous_unit_note(got, got_text)
-        if got_note is not None:
-            unit_notes.append(got_note)
-
-        for note in unit_notes:
-            print(note)
-
-        tolerance = tolerance_from_text(got.number_text, got.factor)
-        problem = Problem(
-            tree=tree,
-            inputs=inputs,
-            out_unit=got.unit,
-            out_factor=got.factor,
-            out_offset=got.offset,
-            out_dim=got.dim,
-        )
-        try:
-            report = diagnose(problem, got.value, tolerance)
-        except Undefined as exc:
-            raise _UsageError("the formula has no finite value with these inputs") from exc
+        sol = solve(formula, raw_assignments, got_text)
+        code = _print_solution(sol, show_all)
+        sys.stdout.flush()
+        return code
     except SystemExit as exc:
+        try:
+            if sys.stdout is not None:
+                sys.stdout.flush()
+        except BrokenPipeError:
+            pass
         return int(exc.code) if isinstance(exc.code, int) else 0
-    except (_UsageError, FormulaError, UnitError) as exc:
+    except BrokenPipeError:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        except Exception:
+            pass
+        return 0
+    except _UsageError as exc:
         print(f"slipfind: {exc}", file=sys.stderr)
         return 2
-
-    is_angle = isinstance(tree, Call) and tree.func in INV_TRIG_FUNCS
-    return _print_report(report, got, tolerance, show_all, is_angle)
+    except InputError as exc:
+        msg = f"--got: {exc.message}" if exc.field == "got" else exc.message
+        print(f"slipfind: {msg}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        try:
+            print(f"slipfind: internal error: {exc}", file=sys.stderr)
+        except Exception:
+            pass
+        return 3

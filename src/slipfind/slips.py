@@ -22,7 +22,7 @@ from slipfind.expr import (
     names_in_expr,
     render,
 )
-from slipfind.units import Quantity
+from slipfind.units import PowerSlip, Quantity
 
 _RADIUS_DIAMETER_RE = re.compile(r"^(?:r|d|D|radius|diameter|dia|rad)(?:[0-9]+|_.*)?$")
 _STEM_RE = re.compile(r"^([^\W\d_]+?)(?:[0-9].*|_.*)?$")
@@ -47,6 +47,7 @@ class Problem:
     out_dim: str | None = None
     # The bare result is read directly in the --got unit.
     raw_out: bool = False
+    out_power_slips: tuple[PowerSlip, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -485,14 +486,14 @@ def slips(p: Problem) -> Iterator[Slip]:
     outside_trig = _vars_outside_trig(p.tree)
     unconverted_names: list[str] = []
     for name, q in p.inputs.items():
-        if q.unit is None or q.raw == q.value:
+        if q.unit is None or (q.raw == q.value and not q.power_slips):
             continue
         if q.unit in ("deg", "\u00b0"):
             if name in outside_trig:
                 unconverted_names.append(name)
                 yield Slip(
                     f"{name}: used degrees where radians are needed",
-                    _replace_input(p, name, replace(q, value=q.raw)),
+                    _replace_input(p, name, replace(q, value=q.raw, power_slips=())),
                     1,
                 )
         elif q.dim == "temperature":
@@ -500,7 +501,10 @@ def slips(p: Problem) -> Iterator[Slip]:
             same_kind = p.out_offset != 0.0 and q.offset != 0.0 and q.dim == p.out_dim
             mark_no_offset = p.no_out_offset or same_kind
             left_raw = _replace_input(
-                p, name, replace(q, value=q.raw), no_out_offset=mark_no_offset
+                p,
+                name,
+                replace(q, value=q.raw, power_slips=()),
+                no_out_offset=mark_no_offset,
             )
             yield Slip(
                 f"{name}: left in {q.unit}, not converted to K",
@@ -512,7 +516,10 @@ def slips(p: Problem) -> Iterator[Slip]:
                 yield Slip(
                     f"{name}: converted to degC instead of K",
                     _replace_input(
-                        p, name, replace(q, value=c_val), no_out_offset=mark_no_offset
+                        p,
+                        name,
+                        replace(q, value=c_val, power_slips=()),
+                        no_out_offset=mark_no_offset,
                     ),
                     1,
                 )
@@ -525,7 +532,7 @@ def slips(p: Problem) -> Iterator[Slip]:
                 _replace_input(
                     p,
                     name,
-                    replace(q, value=q.raw * q.factor),
+                    replace(q, value=q.raw * q.factor, power_slips=()),
                     no_out_offset=mark_no_offset,
                 ),
                 1,
@@ -539,7 +546,7 @@ def slips(p: Problem) -> Iterator[Slip]:
                         _replace_input(
                             p,
                             name,
-                            replace(q, value=q.raw),
+                            replace(q, value=q.raw, power_slips=()),
                             no_out_offset=mark_no_offset,
                         ),
                         raw_out=p.raw_out or same_kind,
@@ -547,12 +554,27 @@ def slips(p: Problem) -> Iterator[Slip]:
                     1,
                 )
         else:
-            unconverted_names.append(name)
-            yield Slip(
-                f"{name}: left in {q.unit}, not converted",
-                _replace_input(p, name, replace(q, value=q.raw)),
-                1,
-            )
+            if q.raw != q.value:
+                unconverted_names.append(name)
+                yield Slip(
+                    f"{name}: left in {q.unit}, not converted",
+                    _replace_input(p, name, replace(q, value=q.raw, power_slips=())),
+                    1,
+                )
+            for ps in q.power_slips:
+                new_val = q.raw * ps.wrong_factor
+                if math.isfinite(new_val) and not math.isclose(
+                    new_val, q.value, rel_tol=1e-12, abs_tol=0.0
+                ):
+                    yield Slip(
+                        f"{name}: converted {ps.atom}^{abs(ps.power)} with {ps.wrong_ratio} instead of {ps.right_ratio}",
+                        _replace_input(
+                            p,
+                            name,
+                            replace(q, value=new_val, power_slips=()),
+                        ),
+                        ps.tier,
+                    )
 
     if len(unconverted_names) >= 2:
         new_inputs = dict(p.inputs)
@@ -562,7 +584,7 @@ def slips(p: Problem) -> Iterator[Slip]:
         )
         for name in unconverted_names:
             q = new_inputs[name]
-            new_inputs[name] = replace(q, value=q.raw)
+            new_inputs[name] = replace(q, value=q.raw, power_slips=())
         mark_no_offset = p.no_out_offset or (p.out_offset != 0.0 and any_offset)
         yield Slip(
             "no unit conversions at all",
@@ -665,8 +687,18 @@ def slips(p: Problem) -> Iterator[Slip]:
             2,
         )
 
-    # 9. Answer scale factors (Tier 2 & Tier 3)
+    # 9. Answer scale factors (Tier 1/2 power slips, then generic Tier 2 & Tier 3)
     if p.out_scale == 1.0:
+        if p.out_offset == 0.0:
+            for ps in p.out_power_slips:
+                scale = p.out_factor / ps.wrong_factor
+                if math.isfinite(scale) and scale != 0.0:
+                    yield Slip(
+                        f"answer: converted to {ps.atom}^{abs(ps.power)} with {ps.wrong_ratio} instead of {ps.right_ratio}",
+                        replace(p, out_scale=scale, out_power_slips=()),
+                        ps.tier,
+                    )
+
         tier2_scales = (
             (1e3, "answer off by a factor of 1000 (10^3)"),
             (1e-3, "answer off by a factor of 0.001 (10^-3)"),

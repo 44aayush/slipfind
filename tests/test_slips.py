@@ -189,3 +189,63 @@ def test_halved_doubled_only_for_length_or_radius_names() -> None:
         lbl.startswith("g:") and ("halved" in lbl or "doubled" in lbl)
         for _, lbl, _ in res
     )
+
+
+def test_power_slips_input_answer_and_pair_guard() -> None:
+    # Input power slip: cm^2 converted with 100 instead of 10,000
+    res_in = _eval_slips("F/A", {"F": "100N", "A": "50cm^2"})
+    assert any(
+        tier == 1
+        and "A: converted cm^2 with 100 instead of 10,000" in lbl
+        and math.isclose(val, 200.0, rel_tol=1e-9)
+        for tier, lbl, val in res_in
+    )
+
+    # Non-decimal unit: ft^2 converted with 0.3048 instead of 0.3048^2
+    res_ft = _eval_slips("F/A", {"F": "100N", "A": "2ft^2"})
+    assert any(
+        tier == 1
+        and "A: converted ft^2 with 0.3048 instead of 0.3048^2" in lbl
+        and math.isclose(val, 100.0 / (2.0 * 0.3048), rel_tol=1e-9)
+        for tier, lbl, val in res_ft
+    )
+
+    # Compound unit: g/cm^3 -> rho: converted cm^3 with 100 instead of 1,000,000 (Tier 1)
+    # and 10,000 instead of 1,000,000 (Tier 2)
+    res_rho = _eval_slips("rho*V", {"rho": "1.2g/cm^3", "V": "2m^3"})
+    assert any(
+        tier == 1
+        and "rho: converted cm^3 with 100 instead of 1,000,000" in lbl
+        and math.isclose(val, 0.24, rel_tol=1e-9)
+        for tier, lbl, val in res_rho
+    )
+    assert any(
+        tier == 2
+        and "rho: converted cm^3 with 10,000 instead of 1,000,000" in lbl
+        and math.isclose(val, 24.0, rel_tol=1e-9)
+        for tier, lbl, val in res_rho
+    )
+
+    # Answer power slip on --got cm^2
+    got = parse_quantity("5cm^2")
+    p = Problem(
+        tree=parse_expr("a*b"),
+        inputs={"a": parse_quantity("0.5m"), "b": parse_quantity("0.1m")},
+        out_unit=got.unit,
+        out_factor=got.factor,
+        out_offset=got.offset,
+        out_dim=got.dim,
+        out_power_slips=got.power_slips,
+    )
+    ans_slips = [(s.tier, s.label, evaluate_problem(s.problem)) for s in slips(p)]
+    assert any(
+        tier == 1
+        and lbl == "answer: converted to cm^2 with 100 instead of 10,000"
+        and math.isclose(val, got.value, rel_tol=1e-9)
+        for tier, lbl, val in ans_slips
+    )
+
+    # Once an input is left unconverted, pair search must not offer power slips on it.
+    p_a = Problem(tree=parse_expr("F/A"), inputs={"F": parse_quantity("100N"), "A": parse_quantity("50cm^2")})
+    left_a = [s for s in slips(p_a) if s.label == "A: left in cm^2, not converted"][0]
+    assert not any("converted cm^2" in s2.label for s2 in slips(left_a.problem))
