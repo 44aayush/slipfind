@@ -1,0 +1,15 @@
+{
+  "name": "slipfind-web",
+  "private": true,
+  "scripts": {
+    "build": "python3 scripts/build_site.py --out _site",
+    "serve": "python3 -m http.server --directory _site",
+    "smoke": "node web/tests/smoke.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-mono": "6.0.1",
+    "@fontsource-variable/atkinson-hyperlegible-next": "6.0.1",
+    "@fontsource/stix-two-math": "6.0.0",
+    "pyodide": "314.0.8"
+  }
+}

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 import math
 import time
 
@@ -25,6 +26,7 @@ class Match:
     value: float
     tier: int
     alternatives: tuple[str, ...] = ()
+    problem: Problem | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,8 @@ class Report:
     pair_expected_luck: float | None
     pairs_skipped_reason: str | None
     pairs_stopped_early: bool = False
+    tolerance: float | None = None
+    read_as_sigfigs: int | None = None
 
 
 def tolerance_from_text(number_text: str, factor: float = 1.0) -> float:
@@ -53,7 +57,10 @@ def tolerance_from_text(number_text: str, factor: float = 1.0) -> float:
     for sep in ("e", "E"):
         if sep in s:
             mantissa, exp_str = s.split(sep, 1)
-            exp = int(exp_str)
+            try:
+                exp = int(exp_str)
+            except ValueError as exc:
+                raise UnitError(f"Number exponent out of range in '{number_text}'") from exc
             break
     else:
         mantissa = s
@@ -67,6 +74,40 @@ def tolerance_from_text(number_text: str, factor: float = 1.0) -> float:
     if not math.isfinite(tol):
         raise UnitError(f"Number exponent out of range in '{number_text}'")
     return tol
+
+
+def tolerances_from_text(
+    number_text: str, factor: float = 1.0
+) -> list[tuple[float, int | None]]:
+    """Return strict tolerance plus looser trailing-zero readings if applicable."""
+    strict = tolerance_from_text(number_text, factor)
+    readings: list[tuple[float, int | None]] = [(strict, None)]
+
+    s = number_text.strip()
+    if s.startswith(("+", "-")):
+        s = s[1:]
+    if "." in s or "e" in s or "E" in s or not s.endswith("0"):
+        return readings
+
+    sig_digits = s.lstrip("0")
+    if not sig_digits:
+        return readings
+
+    total_len = len(sig_digits)
+    trailing_zeros = total_len - len(sig_digits.rstrip("0"))
+    for dropped in range(1, trailing_zeros + 1):
+        sf = total_len - dropped
+        if sf < 2:
+            break
+        try:
+            tol = 0.5 * (10.0 ** dropped) * abs(factor)
+        except OverflowError as exc:
+            raise UnitError(f"Number exponent out of range in '{number_text}'") from exc
+        if not math.isfinite(tol):
+            raise UnitError(f"Number exponent out of range in '{number_text}'")
+        readings.append((tol, sf))
+
+    return readings
 
 
 def _is_match(val: float, got: float, tolerance: float) -> bool:
@@ -163,15 +204,23 @@ def _merge_matches(raw_matches: list[tuple[Slip, float]], got: float) -> list[Ma
             value=rep_val,
             tier=rep_slip.tier,
             alternatives=tuple(alts),
+            problem=rep_slip.problem,
         )
         for rep_slip, rep_val, alts in clusters
     ]
 
 
-def diagnose(problem: Problem, got_value: float, tolerance: float) -> Report:
+def diagnose(
+    problem: Problem,
+    got_value: float,
+    tolerance: float,
+    looser: Sequence[tuple[float, int | None]] = (),
+) -> Report:
     """Evaluate `problem` and search single (and if needed, paired) slips matching `got_value`."""
     correct = evaluate_problem(problem)
+    readings: list[tuple[float, int | None]] = [(tolerance, None), *looser]
 
+    # 1. Strict formula match.
     if _is_match(correct, got_value, tolerance):
         return Report(
             correct=correct,
@@ -183,14 +232,17 @@ def diagnose(problem: Problem, got_value: float, tolerance: float) -> Report:
             pairs_tried=0,
             pair_expected_luck=None,
             pairs_skipped_reason=None,
+            tolerance=tolerance,
+            read_as_sigfigs=None,
         )
 
+    max_tol = max(tol for tol, _ in readings)
     root_key = _problem_key(problem)
     seen_problems: set[tuple[object, ...]] = {root_key}
     single_slips_t12: list[Slip] = []
 
     tried = 0
-    single_matches: list[tuple[Slip, float]] = []
+    candidate_singles: list[tuple[Slip, float]] = []
     all_buckets: set[str] = set()
     all_vals: list[float] = []
 
@@ -216,14 +268,17 @@ def diagnose(problem: Problem, got_value: float, tolerance: float) -> Report:
         if bucket not in all_buckets:
             all_buckets.add(bucket)
             all_vals.append(val)
-        if _is_match(val, got_value, tolerance):
-            single_matches.append((slip, val))
+        if _is_match(val, got_value, max_tol):
+            candidate_singles.append((slip, val))
 
-    merged_singles = _merge_matches(single_matches, got_value)
-    best_single_val = merged_singles[0].value if merged_singles else None
-    expected_luck = _estimate_luck(all_vals, best_single_val, got_value, tolerance)
-
-    if merged_singles:
+    # 2. Strict single slips.
+    strict_singles = [
+        (s, v) for s, v in candidate_singles if _is_match(v, got_value, tolerance)
+    ]
+    if strict_singles:
+        merged_singles = _merge_matches(strict_singles, got_value)
+        best_single_val = merged_singles[0].value
+        expected_luck = _estimate_luck(all_vals, best_single_val, got_value, tolerance)
         return Report(
             correct=correct,
             matches_formula=False,
@@ -234,7 +289,51 @@ def diagnose(problem: Problem, got_value: float, tolerance: float) -> Report:
             pairs_tried=0,
             pair_expected_luck=None,
             pairs_skipped_reason=None,
+            tolerance=tolerance,
+            read_as_sigfigs=None,
         )
+
+    # 3. Looser formula match.
+    for tol, sf in looser:
+        if _is_match(correct, got_value, tol):
+            return Report(
+                correct=correct,
+                matches_formula=True,
+                singles=[],
+                tried=tried,
+                expected_luck=None,
+                pairs=[],
+                pairs_tried=0,
+                pair_expected_luck=None,
+                pairs_skipped_reason=None,
+                tolerance=tol,
+                read_as_sigfigs=sf,
+            )
+
+    # 4. Looser single slips.
+    for tol, sf in looser:
+        matched_singles = [
+            (s, v) for s, v in candidate_singles if _is_match(v, got_value, tol)
+        ]
+        if matched_singles:
+            merged_singles = _merge_matches(matched_singles, got_value)
+            best_single_val = merged_singles[0].value
+            expected_luck = _estimate_luck(all_vals, best_single_val, got_value, tol)
+            return Report(
+                correct=correct,
+                matches_formula=False,
+                singles=merged_singles,
+                tried=tried,
+                expected_luck=expected_luck,
+                pairs=[],
+                pairs_tried=0,
+                pair_expected_luck=None,
+                pairs_skipped_reason=None,
+                tolerance=tol,
+                read_as_sigfigs=sf,
+            )
+
+    expected_luck = _estimate_luck(all_vals, None, got_value, tolerance)
 
     if got_value == 0.0 or tolerance >= abs(got_value):
         return Report(
@@ -250,14 +349,19 @@ def diagnose(problem: Problem, got_value: float, tolerance: float) -> Report:
                 "Too few digits to judge luck, so pairs are not shown. "
                 "Give more digits if you have them."
             ),
+            tolerance=tolerance,
+            read_as_sigfigs=None,
         )
 
-    # Search pairs of tier 1 & 2 slips when no single slip matches.
+    valid_pair_readings = [(tol, sf) for tol, sf in readings if tol < abs(got_value)]
+    max_pair_tol = max(tol for tol, _ in valid_pair_readings)
+
+    # Search pairs of tier 1 & 2 slips once when no single slip matches.
     start_time = time.monotonic()
     eval_count = 0
     pairs_tried = 0
     pairs_stopped_early = False
-    pair_matches: list[tuple[Slip, float]] = []
+    candidate_pairs: list[tuple[Slip, float]] = []
     pair_all_buckets: set[str] = set()
     pair_all_vals: list[float] = []
 
@@ -291,35 +395,51 @@ def diagnose(problem: Problem, got_value: float, tolerance: float) -> Report:
             if bucket not in pair_all_buckets:
                 pair_all_buckets.add(bucket)
                 pair_all_vals.append(val)
-            if _is_match(val, got_value, tolerance):
+            if _is_match(val, got_value, max_pair_tol):
                 pair_slip = Slip(
                     label=f"{s1.label}; {s2.label}",
                     problem=s2.problem,
                     tier=s1.tier + s2.tier,
                 )
-                pair_matches.append((pair_slip, val))
+                candidate_pairs.append((pair_slip, val))
 
-    merged_pairs = _merge_matches(pair_matches, got_value)[:MAX_PAIR_RESULTS]
-    best_pair_val = merged_pairs[0].value if merged_pairs else None
-    pair_luck = _estimate_luck(pair_all_vals, best_pair_val, got_value, tolerance)
+    # (c) Pairs, strict first then looser, with luck > 0.5 suppression applied per reading.
+    strict_pair_luck: float | None = None
+    strict_skipped_reason: str | None = None
 
-    if pair_luck is not None and pair_luck > LUCK_PAIR_THRESHOLD:
-        luck_str = f"{pair_luck:.0f}" if pair_luck >= 100.0 else f"{pair_luck:.2g}"
-        return Report(
-            correct=correct,
-            matches_formula=False,
-            singles=[],
-            tried=tried,
-            expected_luck=expected_luck,
-            pairs=[],
-            pairs_tried=pairs_tried,
-            pair_expected_luck=pair_luck,
-            pairs_skipped_reason=(
-                f"Tried {pairs_tried} pairs; about {luck_str} would match by luck, "
-                "so pairs are not shown. Give more digits if you have them."
-            ),
-            pairs_stopped_early=pairs_stopped_early,
-        )
+    for tol, sf in valid_pair_readings:
+        matched_pairs = [
+            (s, v) for s, v in candidate_pairs if _is_match(v, got_value, tol)
+        ]
+        merged_pairs = _merge_matches(matched_pairs, got_value)[:MAX_PAIR_RESULTS]
+        best_pair_val = merged_pairs[0].value if merged_pairs else None
+        pair_luck = _estimate_luck(pair_all_vals, best_pair_val, got_value, tol)
+
+        if sf is None:
+            strict_pair_luck = pair_luck
+            if pair_luck is not None and pair_luck > LUCK_PAIR_THRESHOLD:
+                luck_str = f"{pair_luck:.0f}" if pair_luck >= 100.0 else f"{pair_luck:.2g}"
+                strict_skipped_reason = (
+                    f"Tried {pairs_tried} pairs; about {luck_str} would match by luck, "
+                    "so pairs are not shown. Give more digits if you have them."
+                )
+                break
+
+        if merged_pairs and (pair_luck is None or pair_luck <= LUCK_PAIR_THRESHOLD):
+            return Report(
+                correct=correct,
+                matches_formula=False,
+                singles=[],
+                tried=tried,
+                expected_luck=expected_luck,
+                pairs=merged_pairs,
+                pairs_tried=pairs_tried,
+                pair_expected_luck=pair_luck,
+                pairs_skipped_reason=None,
+                pairs_stopped_early=pairs_stopped_early,
+                tolerance=tol,
+                read_as_sigfigs=sf,
+            )
 
     return Report(
         correct=correct,
@@ -327,9 +447,11 @@ def diagnose(problem: Problem, got_value: float, tolerance: float) -> Report:
         singles=[],
         tried=tried,
         expected_luck=expected_luck,
-        pairs=merged_pairs,
+        pairs=[],
         pairs_tried=pairs_tried,
-        pair_expected_luck=pair_luck,
-        pairs_skipped_reason=None,
+        pair_expected_luck=strict_pair_luck,
+        pairs_skipped_reason=strict_skipped_reason,
         pairs_stopped_early=pairs_stopped_early,
+        tolerance=tolerance,
+        read_as_sigfigs=None,
     )

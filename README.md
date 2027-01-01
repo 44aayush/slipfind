@@ -4,15 +4,13 @@ You worked a problem, got -24.2, and the answer should be 12.26. The method is r
 
 Give it the formula, your inputs with units, and your wrong number. It tries the common slips and reports the ones that give exactly your number, to the digits you wrote. It runs offline and uses no AI, so you can check every result by hand.
 
-It also works on the answer key: put the book's number after `--got` to see what the book did differently.
+**Use it in your browser: <https://44aayush.github.io/slipfind/>.** Nothing to install, and your numbers stay on your device.
 
-A `--got` value without a unit is read as SI.
+It also works on the answer key: put the book's number in as your answer to see what the book did differently.
 
-## Install
+## Install the command line version
 
 Requires Python 3.10 or newer and has no runtime dependencies.
-
-The repository is currently private, so you need read access to clone or install from GitHub:
 
 ```bash
 uv tool install git+https://github.com/44aayush/slipfind
@@ -77,19 +75,51 @@ No single slip gives your number.
 Tried 983 pairs. Expect less than 0.01 to match by luck.
 ```
 
+### 4. Area converted with 100 instead of 10,000
+
+```bash
+slipfind "F/A" F=1.2kN A=8cm^2 --got 15000
+```
+
+```
+Formula gives  1.5e+06
+You got        15000
+
+1 slip gives your number:
+  1. A: converted cm^2 with 100 instead of 10,000  (15000)
+     same number: answer off by a factor of 0.01
+
+Tried 25 slips. Expect less than 0.01 to match by luck.
+```
+
+## Writing your answer
+
+- A `--got` value without a unit is read as SI.
+- Write the digits you have. A slip must reproduce them all, so `24.2` accepts 24.15 to 24.25.
+- Trailing zeros: `--got 34900` is tried first as exact, then as rounded to 4 and to 3 significant figures (never fewer than 2). When a rounded reading is used, the output says so. If the zeros are exact, write `34900.` with a decimal point; if you rounded, `3.49e4` says so directly.
+
+## Writing formulas
+
+- `2x`, `2 pi r`, `m g h`, `1/2 m v^2` and `F = m*a` all work. When slipfind had to interpret what you wrote, it prints the formula as it read it.
+- Input that calculators read in two ways is refused with both readings shown: `1/2x` could be `1/(2*x)` or `(1/2)*x`.
+- An equation must be solved for what you worked out: `P = n*R*T/V`, not `P*V = n*R*T`.
+
 ## Units supported
 
-- SI bases with prefixes (`p`, `n`, `u`, `µ`, `μ`, `m`, `c` for `m` only, `k`, `M`, `G`): `m`, `g` (SI `kg`), `s`, `N`, `Pa`, `J`, `W`, `V`, `A`, `ohm`/`Ω`, `F`, `H`, `Hz`, `C`, `T`, `L` (`mL` only), `eV`.
-- Time, length, mass, angle: `min`, `h`, `in`, `ft`, `mi`, `lb`, `rad`, `deg`, `°`, `%`.
-- Kinematics, mechanics, area, volume, fluid: `rpm`, `kmh`, `km/h`, `mph`, `m/s`, `m/s^2`, `m/s²`, `m^2`, `cm^2`, `mm^2` (and `²`), `m^3`, `cm^3`, `mm^3` (and `³`), `kg/m^3`, `kg/m³`, `g/cm^3`, `g/cm³`, `N/m`, `N*m`, `Pa*s`.
-- Pressure: `bar`, `mbar`, `atm`, `psi`, `mmHg`, and gauge pressures `barg`, `psig`, `kPag`, `MPag` (converted to absolute Pa).
-- Temperature: `K`, `degC`, `°C`, `degF`, `°F`.
+Units can be multiplied, divided and raised to powers: `mm^4`, `kN*m`, `W/m^2`, `L/min`, `J/(kg*K)`, `m/s²`, `1/s`. `W/m^2*K` is refused because it can be read two ways; write `W/(m^2*K)`. So are `ms^-1` (write `m/s` or `1/ms`) and `kNm^2` (write `kN*m^2`), and `lb` per area or times a length, which usually means a force (write `psi`, `lbf/in^2` or `lbf*ft`). The building blocks are:
+
+- SI bases with prefixes (`p`, `n`, `u`, `µ`, `μ`, `m`, `c` for `m` only, `k`, `M`, `G`): `m`, `g` (SI `kg`), `s`, `N`, `Pa`, `J`, `W`, `V`, `A`, `ohm`/`Ω`, `F`, `H`, `Hz`, `C`, `T`, `Wb`, `S`, `L` (`mL`, `uL` only), `eV`, `mol` (`p` to `k`), `kWh`, `mAh`.
+- Time, length, mass, angle: `min`, `h`, `day`, `in`, `ft`, `yd`, `mi`, `lb`, `tonne`, `rad`, `deg`, `°`, `rev`, `%`.
+- Speed, force, energy, power, volume: `rpm`, `kmh`, `mph`, `lbf`, `kip`, `cal`, `kcal`, `hp`, `gal` (US).
+- Pressure: `bar`, `mbar`, `atm`, `psi`, `ksi`, `mmHg`, `Torr`, and gauge pressures `barg`, `psig`, `kPag`, `MPag` (converted to absolute Pa; not allowed inside a compound unit).
+- Temperature: `K`, `degC`, `°C`, `degF`, `°F` (also `deg C`, `deg F`). Inside a compound such as `J/(kg*degC)` they mean a temperature difference.
 
 ## Slips it knows
 
 Tier 1 (very common):
 - Radian mode when degree inputs appear inside trig or inverse trig is read in degrees; degree mode when trig is used.
 - Missing unit conversions (one input at a time, or all inputs), including Celsius/Fahrenheit left unconverted to Kelvin, gauge pressures (`barg`, `psig`, `kPag`, `MPag`) used without absolute offset, and degree inputs used outside trig.
+- Units with a power converted with the plain length factor: `cm^2` with 100 instead of 10,000, on an input or on the answer.
 - Halved or doubled length inputs or radius/diameter names (`r`, `d`, `D`, `radius`, `diameter`, `dia`, `rad`).
 - Lost brackets when typing: `a/(b*c)` -> `a/b*c`, `a/(b+c)` -> `a/b+c` (including leading products/quotients), `(a+b)*c` -> `a+b*c`, `(a+b)/c` -> `a+b/c`, `x^(a/b)` -> `x^a/b`, `(a*b)^n` -> `a*b^n`, `(a/b)^n` -> `a/b^n`, `(-a)^n` (even `n`) -> `-a^n`.
 - Dropped power (`x^n` -> `x`), forgotten `sqrt`, forgotten final `1/(...)` reciprocal.
@@ -117,6 +147,17 @@ Every report estimates roughly how many candidate slips could fall within your w
 - Around `0.01` to `0.5`: plausible match, though treat as a hint when few digits are given.
 - Above `0.5`: high chance of coincidence; provide more significant digits if available. For pairs, if expected luck exceeds `0.5` or cannot be estimated, pair results are suppressed.
 
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | a slip was found, or your number matches the formula |
+| 1 | no slip found |
+| 2 | a problem with the input |
+| 3 | internal error |
+
+When output is redirected to a file or a pipe it is written as UTF-8, also on Windows. Set `PYTHONIOENCODING` to choose another encoding.
+
 ## Limits
 
 - Does not check dimensional consistency of the formula or solve equations symbolically.
@@ -124,10 +165,21 @@ Every report estimates roughly how many candidate slips could fall within your w
 - `25C` is parsed as 25 coulombs and `77F` as 77 farads (a note is printed); write `25degC` or `77degF` for temperatures.
 - Write temperature differences in K (`dT=15K`). `15degC` always means the temperature 288.15 K.
 - Give angles in degrees as inputs (`a=30deg`). A bare number inside `sin` is radians.
+- A name written together is one name: `mgh` is a single input. Write `m g h` or `m*g*h`.
 - Cannot diagnose mistakes in the formula structure itself that are not covered by the slip rules above.
 
 ## Running tests
 
 ```bash
 uv run --with pytest python -m pytest -q
+```
+
+## Web page
+
+The page in `web/` runs this same Python code in the browser with [Pyodide](https://pyodide.org). To build and open it locally (needs Node for the pinned packages):
+
+```bash
+npm ci
+npm run build
+npm run serve
 ```

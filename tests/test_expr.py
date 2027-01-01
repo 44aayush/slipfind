@@ -168,3 +168,95 @@ def test_undefined_and_overflow() -> None:
         evaluate(parse_expr("ln(0)"), {})
     with pytest.raises(Undefined):
         evaluate(parse_expr("9^9^9^9"), {})
+
+
+def test_parse_formula_equations_and_implicit_mul() -> None:
+    from slipfind.expr import names_in_order, parse_formula
+
+    # Plain formula keeps read_as None
+    pf_plain = parse_formula("m*g*sin(theta)")
+    assert pf_plain.read_as is None
+    assert pf_plain.target is None
+    assert names_in_order(pf_plain.tree) == ["m", "g", "theta"]
+
+    # Equations
+    pf_eq1 = parse_formula("F = m*a")
+    assert pf_eq1.target == "F"
+    assert pf_eq1.read_as == "m*a"
+    pf_eq2 = parse_formula("m*a = F")
+    assert pf_eq2.target == "F"
+    assert pf_eq2.read_as == "m*a"
+
+    for bad_eq in ("F = F*m", "P*V = n*R*T", "a = b = c", "x == 1", "x <= 1", "x >= 1", "x := 1"):
+        with pytest.raises(FormulaError):
+            parse_formula(bad_eq)
+
+    # Implicit multiplication
+    assert parse_formula("2x").read_as == "2*x"
+    assert parse_formula("2 pi r").read_as == "2*pi*r"
+    assert parse_formula("2(x+1)").read_as == "2*(x+1)"
+    assert parse_formula("(a+b)(c+d)").read_as == "(a+b)*(c+d)"
+    assert parse_formula("(a+b)x").read_as == "(a+b)*x"
+    assert parse_formula("sin(x)cos(x)").read_as == "sin(x)*cos(x)"
+    assert parse_formula("m g h").read_as == "m*g*h"
+    assert parse_formula("m(v+1)").read_as == "m*(v+1)"
+    assert parse_formula("R1(a+b)").read_as == "R1*(a+b)"
+    assert parse_formula("pi(a+b)").read_as == "pi*(a+b)"
+    assert parse_formula("lambda(a+b)").read_as == "lambda*(a+b)"
+    assert parse_formula("\u03b8(a+b)").read_as == "\u03b8*(a+b)"
+
+    # Number forms: 1_000, .5, 2., 2e3, 2e, 2j, sci notation
+    assert evaluate(parse_expr("1_000 + .5 + 2."), {}) == 1002.5
+    assert evaluate(parse_expr("2e3"), {}) == 2000.0
+    assert parse_formula("2e").read_as == "2*e"
+    assert parse_formula("2j").read_as == "2*j"
+    pf_sci = parse_formula("1.2\u00d710\u207b\u00b3*x")
+    assert pf_sci.read_as is not None
+    assert math.isclose(evaluate(pf_sci.tree, {"x": 1000.0}), 1.2)
+    assert math.isclose(evaluate(parse_expr("1.2x10^3"), {}), 1200.0)
+
+    # Unicode pi, sqrt, dot, superscripts
+    assert parse_formula("2\u03c0r").read_as == "2*pi*r"
+    assert parse_formula("\u221a(a+b)").read_as == "sqrt(a+b)"
+    assert evaluate(parse_expr("a\u22c5b"), {"a": 3.0, "b": 4.0}) == 12.0
+    assert evaluate(parse_expr("x\u2074"), {"x": 2.0}) == 16.0
+    assert evaluate(parse_expr("s\u207b\u00b9"), {"s": 4.0}) == 0.25
+
+    # Valid non-ambiguous division/powers with products
+    assert parse_formula("1/2 m v^2").read_as == "1/2*m*v^2"
+    assert parse_formula("4/3 pi r^3").read_as == "4/3*pi*r^3"
+    assert parse_formula("v^2 sin(theta)").read_as == "v^2*sin(theta)"
+    assert parse_formula("x\u00b2y").read_as == "x^2*y"
+    assert parse_formula("x^2(y+1)").read_as == "x^2*(y+1)"
+
+    # Ambiguous cases must raise FormulaError showing both readings
+    for ambig in ("1/2x", "a/b c", "a/2(b+c)", "1/2/3 x", "x^1/2 y", "e^2x", "x^2y"):
+        with pytest.raises(FormulaError, match="ambiguous"):
+            parse_formula(ambig)
+
+    # Function errors
+    with pytest.raises(FormulaError, match="foo\\*\\("):
+        parse_formula("foo(x)")
+    with pytest.raises(FormulaError, match="sin"):
+        parse_formula("Sin(x)")
+    with pytest.raises(FormulaError, match="sin\\(30\\)"):
+        parse_formula("sin 30")
+    with pytest.raises(FormulaError, match="sin\\(theta\\)"):
+        parse_formula("sin theta")
+    with pytest.raises(FormulaError, match="sin\\(x\\)\\)\\^2"):
+        parse_formula("sin^2(x)")
+    with pytest.raises(FormulaError, match="asin"):
+        parse_formula("sin^-1(x)")
+
+    # Friendly errors for comma, brackets, keywords, syntax
+    with pytest.raises(FormulaError, match="decimal point"):
+        parse_formula("3,5 + x")
+    with pytest.raises(FormulaError, match="missing '\\)'"):
+        parse_formula("sin(x + 1")
+    with pytest.raises(FormulaError, match="missing '\\('"):
+        parse_formula("x + 1)")
+    with pytest.raises(FormulaError):
+        parse_formula("x if y else z")
+    with pytest.raises(FormulaError) as exc_info:
+        parse_formula("2 + * 3")
+    assert "invalid syntax" not in str(exc_info.value).lower()
